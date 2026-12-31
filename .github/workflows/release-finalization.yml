@@ -1,19 +1,15 @@
-name: Release Finalization
+name: Release
+run-name: Release ${{ inputs.version }} (${{ inputs.dry_run && 'dry run' || 'publish' }})
 
 on:
-  workflow_run:
-    workflows:
-      - CD
-    types:
-      - completed
   workflow_dispatch:
     inputs:
-      ref:
-        description: Git ref to inspect for a dry run
-        required: false
-        default: main
+      version:
+        description: Release version (x.y.z, at least the current snapshot version)
+        required: true
+        type: string
       dry_run:
-        description: Run checks without mutating tags, releases, or branches
+        description: Validate and show the plan without pushing, tagging, or publishing
         required: true
         type: boolean
         default: true
@@ -21,151 +17,227 @@ on:
 permissions:
   contents: read
 
-jobs:
-  finalize:
-    name: Finalize release
-    if: >
-      github.event_name == 'workflow_dispatch' ||
-      (
-        github.event.workflow_run.conclusion == 'success' &&
-        github.event.workflow_run.event == 'push' &&
-        github.event.workflow_run.head_branch == 'main'
-      )
-    runs-on: ubuntu-latest
-    permissions:
-      contents: read
-    env:
-      CHECKOUT_REF: ${{ github.event_name == 'workflow_run' && github.event.workflow_run.head_sha || inputs.ref || 'main' }}
-      RELEASE_SHA: ${{ github.event_name == 'workflow_run' && github.event.workflow_run.head_sha || '' }}
-      RELEASE_TOKEN: ${{ secrets.RELEASE_TOKEN }}
-    steps:
-      - name: Require workflow_dispatch dry run
-        if: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run != true }}
-        run: |
-          echo "::error::workflow_dispatch is supported for dry runs only."
-          exit 1
+concurrency:
+  group: manual-release
+  cancel-in-progress: false
 
-      - name: Checkout release candidate
-        uses: actions/checkout@v4
+jobs:
+  prepare:
+    name: Prepare release commit
+    runs-on: ubuntu-latest
+    outputs:
+      sha: ${{ steps.commit.outputs.sha }}
+      tag: ${{ steps.plan.outputs.tag }}
+    steps:
+      - name: Require main
+        run: |
+          if [ "$GITHUB_REF" != refs/heads/main ]; then
+            echo '::error::Run releases from main.'
+            exit 1
+          fi
+
+      - uses: actions/checkout@v4
         with:
-          ref: ${{ env.CHECKOUT_REF }}
           fetch-depth: 0
           persist-credentials: false
 
-      - name: Verify workflow_run checkout SHA
-        if: ${{ github.event_name == 'workflow_run' }}
-        run: |
-          checked_out_sha="$(git rev-parse HEAD)"
-
-          if [ "$checked_out_sha" != "$RELEASE_SHA" ]; then
-            echo "::error::Expected checkout at $RELEASE_SHA but got $checked_out_sha."
-            exit 1
-          fi
-
-      - name: Read release commit subject
-        id: commit
-        run: |
-          subject="$(git log -1 --format=%s HEAD)"
-          sha="$(git rev-parse HEAD)"
-          {
-            echo "subject<<SUBJECT"
-            echo "$subject"
-            echo "SUBJECT"
-            echo "sha=$sha"
-          } >> "$GITHUB_OUTPUT"
-          echo "Inspecting $sha: $subject"
-
-      - name: Inspect pom.xml release state
-        id: inspect
+      - name: Validate release plan
+        id: plan
         env:
-          COMMIT_SUBJECT: ${{ steps.commit.outputs.subject }}
+          VERSION: ${{ inputs.version }}
         run: |
-          node .github/scripts/release-finalization.mjs inspect pom.xml "$COMMIT_SUBJECT" | tee -a "$GITHUB_OUTPUT"
-
-      - name: Report no-op
-        if: ${{ steps.inspect.outputs.release != 'true' }}
-        run: |
-          echo "No release finalization needed: ${{ steps.inspect.outputs.reason }}"
-
-      - name: Report dry run
-        if: ${{ github.event_name == 'workflow_dispatch' && steps.inspect.outputs.release == 'true' }}
-        run: |
-          echo "Dry run passed for ${{ steps.inspect.outputs.tag }} at ${{ steps.commit.outputs.sha }}."
-          echo "No tag, GitHub release, or next snapshot commit was created."
-
-      - name: Require release automation token
-        if: ${{ github.event_name == 'workflow_run' && steps.inspect.outputs.release == 'true' }}
-        run: |
-          if [ -z "$RELEASE_TOKEN" ]; then
-            echo "::error::RELEASE_TOKEN is required for live release finalization."
+          node .github/scripts/release-finalization.mjs prepare pom.xml "$VERSION"
+          tag="v$VERSION"
+          refs=$(git ls-remote origin refs/heads/main "refs/tags/$tag")
+          IFS=$'\t' read -r main_sha main_ref <<< "$refs"
+          if [ "$main_ref" != refs/heads/main ] || [ "$refs" != "$main_sha"$'\t'"$main_ref" ]; then
+            echo "::error::Could not confirm main exists and $tag is absent."
             exit 1
           fi
 
-          git remote set-url origin "https://x-access-token:${RELEASE_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
+          subject="Release $VERSION."
+          node .github/scripts/release-finalization.mjs inspect pom.xml "$subject" >> "$GITHUB_OUTPUT"
+          git diff --check
+          git diff -- pom.xml
+          git add -- pom.xml
 
-      - name: Verify release SHA is still origin/main
-        if: ${{ github.event_name == 'workflow_run' && steps.inspect.outputs.release == 'true' }}
+          if [ "$main_sha" != "$GITHUB_SHA" ]; then
+            # The release push must be the first main commit after the dispatch SHA.
+            git fetch --no-tags origin "$main_sha"
+            candidate=$(git rev-list --first-parent --ancestry-path "$GITHUB_SHA..$main_sha" | tail -n 1)
+            if [ -z "$candidate" ] ||
+               [ "$(git rev-list --parents -n 1 "$candidate")" != "$candidate $GITHUB_SHA" ] ||
+               [ "$(git show -s --format=%s "$candidate")" != "$subject" ] ||
+               [ "$(git rev-parse "$candidate^{tree}")" != "$(git write-tree)" ] ||
+               ! git diff --quiet "$candidate" "$main_sha" -- pom.xml; then
+              echo "::error::main does not contain this release plan with its release POM intact."
+              exit 1
+            fi
+            {
+              echo "resume_sha=$candidate"
+              echo "resume_main_sha=$main_sha"
+            } >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Set up Java for release validation
+        uses: actions/setup-java@v4
+        with:
+          java-version: 17
+          distribution: temurin
+          cache: maven
+
+      - name: Build release artifacts without publishing
+        run: ./mvnw -B -ntp package -DskipTests -P central
+
+      - name: Require unpublished version before pushing a new release
+        if: steps.plan.outputs.resume_sha == ''
+        env:
+          VERSION: ${{ steps.plan.outputs.version }}
+        run: bash .github/scripts/check-central-release.sh "$VERSION" > /dev/null
+
+      - name: Push or resume release commit
+        id: commit
+        if: ${{ !inputs.dry_run }}
+        env:
+          VERSION: ${{ steps.plan.outputs.version }}
+          RESUME_SHA: ${{ steps.plan.outputs.resume_sha }}
+          RESUME_MAIN_SHA: ${{ steps.plan.outputs.resume_main_sha }}
+          RELEASE_TOKEN: ${{ secrets.RELEASE_TOKEN }}
         run: |
-          git fetch --no-tags origin main
-          main_sha="$(git rev-parse refs/remotes/origin/main)"
+          if [ -n "$RESUME_SHA" ]; then
+            main_ref=$(git ls-remote origin refs/heads/main)
+            if [ "$main_ref" != "$RESUME_MAIN_SHA"$'\t'refs/heads/main ]; then
+              echo '::error::main moved after the existing release commit was verified.'
+              exit 1
+            fi
+            echo "Resuming release from $RESUME_SHA."
+            echo "sha=$RESUME_SHA" >> "$GITHUB_OUTPUT"
+          else
+            : "${RELEASE_TOKEN:?RELEASE_TOKEN is required to push the release commit}"
+            git config user.name 'github-actions[bot]'
+            git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+            git commit -m "Release $VERSION."
+            git push "https://x-access-token:${RELEASE_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" HEAD:refs/heads/main
+            echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+          fi
 
-          if [ "$main_sha" != "$RELEASE_SHA" ]; then
-            echo "::error::origin/main moved from $RELEASE_SHA to $main_sha before release finalization."
+  deploy:
+    name: Publish to Maven Central
+    needs: prepare
+    if: ${{ !inputs.dry_run }}
+    uses: ./.github/workflows/cd.yaml
+    with:
+      release_sha: ${{ needs.prepare.outputs.sha }}
+    secrets:
+      CENTRAL_USERNAME: ${{ secrets.CENTRAL_USERNAME }}
+      CENTRAL_TOKEN: ${{ secrets.CENTRAL_TOKEN }}
+      GPG_PRIVATE_KEY: ${{ secrets.GPG_PRIVATE_KEY }}
+      GPG_PASSPHRASE: ${{ secrets.GPG_PASSPHRASE }}
+
+  publish:
+    name: Create tag and publish GitHub release
+    needs: [prepare, deploy]
+    runs-on: ubuntu-latest
+    env:
+      RELEASE_SHA: ${{ needs.prepare.outputs.sha }}
+      TAG: ${{ needs.prepare.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.RELEASE_SHA }}
+          persist-credentials: false
+
+      - name: Push tag for the deployed commit
+        env:
+          RELEASE_TOKEN: ${{ secrets.RELEASE_TOKEN }}
+        run: |
+          : "${RELEASE_TOKEN:?RELEASE_TOKEN is required to push the release tag}"
+          test "$(git rev-parse HEAD)" = "$RELEASE_SHA"
+          remote_tag=$(git ls-remote origin "refs/tags/$TAG")
+          if [ -z "$remote_tag" ]; then
+            git tag "$TAG" "$RELEASE_SHA"
+            git push "https://x-access-token:${RELEASE_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" "refs/tags/$TAG"
+          elif [ "$remote_tag" != "$(printf '%s\trefs/tags/%s' "$RELEASE_SHA" "$TAG")" ]; then
+            echo "::error::$TAG exists but does not point to $RELEASE_SHA."
             exit 1
           fi
 
-      - name: Verify release tag does not exist
-        if: ${{ github.event_name == 'workflow_run' && steps.inspect.outputs.release == 'true' }}
+      - name: Check for an already published release
+        id: existing
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
-          tag="${{ steps.inspect.outputs.tag }}"
-
-          set +e
-          git ls-remote --exit-code --tags origin "refs/tags/${tag}" > /dev/null 2>&1
-          status="$?"
-          set -e
-
-          if [ "$status" = "0" ]; then
-            echo "::error::Tag ${tag} already exists."
-            exit 1
+          published=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" \
+            --jq '.[] | select(.draft == false) | .tag_name')
+          if grep -Fxq -- "$TAG" <<< "$published"; then
+            echo 'published=true' >> "$GITHUB_OUTPUT"
           fi
 
-          if [ "$status" != "2" ]; then
-            echo "::error::Could not verify whether tag ${tag} exists."
-            exit "$status"
-          fi
-
-      - name: Create release tag
-        if: ${{ github.event_name == 'workflow_run' && steps.inspect.outputs.release == 'true' }}
-        run: |
-          tag="${{ steps.inspect.outputs.tag }}"
-          git tag "$tag" "$RELEASE_SHA"
-          git push origin "refs/tags/${tag}"
-
-      - name: Publish GitHub release
-        if: ${{ github.event_name == 'workflow_run' && steps.inspect.outputs.release == 'true' }}
+      - name: Publish release notes
+        if: steps.existing.outputs.published != 'true'
         uses: release-drafter/release-drafter@v6
         with:
           publish: true
-          tag: ${{ steps.inspect.outputs.tag }}
-          version: ${{ steps.inspect.outputs.version }}
-          name: Spring Data Meilisearch ${{ steps.inspect.outputs.version }}
+          tag: ${{ env.TAG }}
+          version: ${{ inputs.version }}
+          name: Spring Data Meilisearch ${{ inputs.version }}
           commitish: ${{ env.RELEASE_SHA }}
         env:
           GITHUB_TOKEN: ${{ secrets.RELEASE_TOKEN }}
 
-      - name: Prepare next development iteration
-        id: next-snapshot
-        if: ${{ github.event_name == 'workflow_run' && steps.inspect.outputs.release == 'true' }}
+      - name: Verify the GitHub release is published
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
-          node .github/scripts/release-finalization.mjs rewrite pom.xml | tee -a "$GITHUB_OUTPUT"
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add pom.xml
+          url=$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/$TAG" --jq 'select(.draft == false) | .html_url')
+          test -n "$url"
+          echo "Published $url" >> "$GITHUB_STEP_SUMMARY"
 
-          if git diff --cached --quiet; then
-            echo "::error::Expected pom.xml to change for the next development iteration."
-            exit 1
+  snapshot:
+    name: Push next development iteration
+    needs: [prepare, publish]
+    runs-on: ubuntu-latest
+    env:
+      RELEASE_SHA: ${{ needs.prepare.outputs.sha }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.RELEASE_SHA }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Push next snapshot commit
+        env:
+          RELEASE_TOKEN: ${{ secrets.RELEASE_TOKEN }}
+        run: |
+          test "$(git rev-parse HEAD)" = "$RELEASE_SHA"
+          node .github/scripts/release-finalization.mjs rewrite pom.xml
+          git add -- pom.xml
+
+          git fetch --no-tags origin refs/heads/main
+          main_sha=$(git rev-parse FETCH_HEAD)
+          if [ "$main_sha" != "$RELEASE_SHA" ]; then
+            if ! git merge-base --is-ancestor "$RELEASE_SHA" "$main_sha"; then
+              echo "::error::main no longer contains the released commit $RELEASE_SHA."
+              exit 1
+            fi
+
+            if [ "$(git rev-parse "$main_sha:pom.xml")" = "$(git rev-parse :pom.xml)" ]; then
+              echo "main already has the planned next snapshot POM at $main_sha."
+              exit 0
+            fi
+
+            if ! git diff --quiet "$RELEASE_SHA" "$main_sha" -- pom.xml; then
+              echo "::error::pom.xml changed on main after $RELEASE_SHA. Reconcile the next snapshot manually."
+              exit 1
+            fi
+
+            # Retain the staged version bump without replacing changes that landed during publication.
+            git switch --detach "$main_sha"
           fi
 
-          git commit -m "Prepare next development iteration."
-          git push origin HEAD:main
+          : "${RELEASE_TOKEN:?RELEASE_TOKEN is required to push the next snapshot commit}"
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git commit -m 'Prepare next development iteration.'
+          git push "https://x-access-token:${RELEASE_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" HEAD:refs/heads/main
