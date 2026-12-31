@@ -175,6 +175,35 @@ class MeilisearchClientMultiSearchMetadataTests {
 		assertThat(hits.getResponseMetadata()).extracting(SearchResponseMetadata::getHitsPerPage).containsOnlyNulls();
 	}
 
+	@Test // GH-286
+	void shouldPreserveHitMetadataAndPaginationInTheSameFlattenedResponse() throws Exception {
+		SearchHits<MetadataMovie> result = decodeResults(new GsonJsonHandler(), "first", """
+				{"results":[
+				  {"hits":[{"id":"one","title":"First",
+				            "_formatted":{"title":"<em>First</em>"},
+				            "_matchesPosition":{"title":[{"start":0,"length":5}]},
+				            "_rankingScore":0.9,"_rankingScoreDetails":{"words":{"score":1}}}],
+				   "query":"same","indexUid":"first","totalHits":7,"page":2,"hitsPerPage":1},
+				  {"hits":[{"id":"two","title":"Second","_formatted":{"title":"<em>Second</em>"},"_rankingScore":0.5}],
+				   "query":"same","indexUid":"first","totalHits":7,"page":4,"hitsPerPage":1}
+				]}
+				""");
+
+		assertThat(result.getSearchHits()).hasSize(2);
+		assertThat(result.getSearchHit(0).getContent().title()).isEqualTo("First");
+		assertThat(result.getSearchHit(0).getFormattedFields()).containsEntry("title", "<em>First</em>");
+		assertThat(result.getSearchHit(0).getMatchesPosition()).containsKey("title");
+		assertThat(result.getSearchHit(0).getRankingScore()).isEqualTo(0.9);
+		assertThat(result.getSearchHit(0).getRankingScoreDetails()).containsKey("words");
+		assertThat(result.getSearchHit(1).getFormattedFields()).containsEntry("title", "<em>Second</em>");
+		assertThat(result.getSearchHit(1).getRankingScore()).isEqualTo(0.5);
+		assertThat(result.getResponseMetadata()).extracting(SearchResponseMetadata::getFirstHitIndex,
+				SearchResponseMetadata::getPage, SearchResponseMetadata::getTotalHits)
+				.containsExactly(tuple(0, 2, 7L), tuple(1, 4, 7L));
+		assertThat(result.getTotalHits()).isEqualTo(2);
+		assertThat(result.getTotalHitsRelation()).isEqualTo(TotalHitsRelation.OFF);
+	}
+
 	@Test // GH-284
 	void shouldKeepWireOrderForRepeatedQueriesWithTheStockDecoder() throws Exception {
 		SearchHits<MetadataMovie> hits = decodeTwoResults(new GsonJsonHandler(), "first");
