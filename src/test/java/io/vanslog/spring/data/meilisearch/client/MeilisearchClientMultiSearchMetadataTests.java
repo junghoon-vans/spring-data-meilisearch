@@ -162,12 +162,31 @@ class MeilisearchClientMultiSearchMetadataTests {
 	}
 
 	@Test // GH-284
-	void shouldNotAttachAmbiguousPaginationToRepeatedDecodedQueries() throws Exception {
+	void shouldPairRepeatedQueriesByTheirHitsWhenTheCustomDecoderReordersResults() throws Exception {
 		SearchHits<MetadataMovie> hits = decodeRearrangedResults(results -> results.add(results.remove(0)), "first");
 
 		assertThat(hits.getSearchHit(0).getContent().id()).isEqualTo("two");
 		assertThat(hits.getSearchHit(1).getContent().id()).isEqualTo("one");
-		assertThat(hits.getResponseMetadata()).hasSize(2).extracting(SearchResponseMetadata::getPage).containsOnlyNulls();
+		assertThat(hits.getResponseMetadata()).extracting(SearchResponseMetadata::getPage).containsExactly(4, 2);
+		assertThat(hits.getResponseMetadata()).extracting(SearchResponseMetadata::getTotalHits).containsExactly(11L, 7L);
+	}
+
+	@Test // GH-284
+	void shouldNotAttachAmbiguousPaginationToIndistinguishableResults() throws Exception {
+		SearchHits<MetadataMovie> hits = decodeRearrangedResults(results -> results.add(results.remove(0)), "first", "one",
+				"first");
+
+		assertThat(hits.getSearchHits()).hasSize(2);
+		assertThat(hits.getResponseMetadata()).extracting(SearchResponseMetadata::getPage).containsOnlyNulls();
+	}
+
+	@Test // GH-284
+	void shouldKeepPaginationForRepeatedQueriesWithTheStockJacksonDecoder() throws Exception {
+		SearchHits<MetadataMovie> hits = decodeTwoResults(new JacksonJsonHandler(), "first");
+
+		assertThat(hits.getResponseMetadata()).extracting(SearchResponseMetadata::getPage).containsExactly(2, 4);
+		assertThat(hits.getResponseMetadata()).extracting(SearchResponseMetadata::getTotalHits).containsExactly(7L, 11L);
+		assertThat(hits.getResponseMetadata()).extracting(SearchResponseMetadata::getTotalPages).containsExactly(7, 11);
 	}
 
 	@Test // GH-284
@@ -183,6 +202,11 @@ class MeilisearchClientMultiSearchMetadataTests {
 
 	private static SearchHits<MetadataMovie> decodeRearrangedResults(Consumer<ArrayNode> rearrange, String secondIndex)
 			throws Exception {
+		return decodeRearrangedResults(rearrange, secondIndex, "two", "second");
+	}
+
+	private static SearchHits<MetadataMovie> decodeRearrangedResults(Consumer<ArrayNode> rearrange, String secondIndex,
+			String secondId, String secondTitle) throws Exception {
 
 		ObjectMapper mapper = new ObjectMapper();
 		JsonHandler handler = new JacksonJsonHandler() {
@@ -200,16 +224,23 @@ class MeilisearchClientMultiSearchMetadataTests {
 				return super.decode(source, type, parameters);
 			}
 		};
-		return decodeTwoResults(handler, secondIndex);
+		return decodeTwoResults(handler, secondIndex, secondId, secondTitle);
 	}
 
 	private static SearchHits<MetadataMovie> decodeTwoResults(JsonHandler handler, String secondIndex) throws Exception {
-		HttpServer server = serverRespondingWith("""
-				{"results":[
-				  {"hits":[{"id":"one","title":"first"}],"query":"same","indexUid":"first","totalHits":7,"page":2},
-				  {"hits":[{"id":"two","title":"second"}],"query":"same","indexUid":"%s","totalHits":11,"page":4}
-				]}
-				""".formatted(secondIndex));
+		return decodeTwoResults(handler, secondIndex, "two", "second");
+	}
+
+	private static SearchHits<MetadataMovie> decodeTwoResults(JsonHandler handler, String secondIndex, String secondId,
+			String secondTitle) throws Exception {
+		HttpServer server = serverRespondingWith(
+				"""
+						{"results":[
+						  {"hits":[{"id":"one","title":"first"}],"query":"same","indexUid":"first","totalHits":7,"page":2,"totalPages":7},
+						  {"hits":[{"id":"%s","title":"%s"}],"query":"same","indexUid":"%s","totalHits":11,"page":4,"totalPages":11}
+						]}
+						"""
+						.formatted(secondId, secondTitle, secondIndex));
 		try {
 			ClientConfiguration configuration = ClientConfiguration.builder()
 					.connectedTo("http://127.0.0.1:" + server.getAddress().getPort()).withApiKey("test-key").build();

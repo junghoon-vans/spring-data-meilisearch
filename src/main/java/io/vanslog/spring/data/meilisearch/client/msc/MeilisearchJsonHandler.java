@@ -19,14 +19,18 @@ import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 import org.springframework.lang.Nullable;
 
 import com.fasterxml.jackson.core.JsonFactory;
 import com.fasterxml.jackson.core.JsonParser;
 import com.fasterxml.jackson.core.JsonToken;
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.meilisearch.sdk.exceptions.JsonDecodingException;
 import com.meilisearch.sdk.exceptions.MeilisearchException;
 import com.meilisearch.sdk.json.GsonJsonHandler;
@@ -45,6 +49,7 @@ import com.meilisearch.sdk.model.Results;
 public final class MeilisearchJsonHandler implements JsonHandler {
 
 	private static final JsonFactory JSON_FACTORY = new JsonFactory();
+	private static final ObjectMapper HIT_COMPARISON_MAPPER = new ObjectMapper(JSON_FACTORY);
 
 	private final JsonHandler delegate;
 
@@ -92,26 +97,37 @@ public final class MeilisearchJsonHandler implements JsonHandler {
 			return (T) new MultiSearchResultsWithMetadata(results, metadata);
 		}
 
-		List<MultiSearchResultMetadata> matched = matchByQuery(metadata, responses);
+		List<MultiSearchResultMetadata> matched = matchByQuery(json, metadata, responses);
 		return matched.isEmpty() ? decoded : (T) new MultiSearchResultsWithMetadata(results, matched);
 	}
 
-	private static List<MultiSearchResultMetadata> matchByQuery(List<MultiSearchResultMetadata> metadata,
+	private static List<MultiSearchResultMetadata> matchByQuery(String json, List<MultiSearchResultMetadata> metadata,
 			MultiSearchResult[] responses) {
 
-		Map<QueryIdentity, Integer> positions = new HashMap<>();
+		Set<QueryIdentity> repeated = repeatedQueries(metadata, responses);
+		JsonNode wireResults = repeated.isEmpty() ? null : readWireResults(json);
+
+		Map<ResultIdentity, Integer> positions = new HashMap<>();
 		for (int index = 0; index < responses.length; index++) {
-			MultiSearchResult response = responses[index];
-			if (response.getIndexUid() != null) {
-				positions.merge(new QueryIdentity(response.getIndexUid(), response.getQuery()), index,
-						(first, duplicate) -> -1);
+			ResultIdentity key = decodedIdentity(responses[index], repeated, wireResults != null);
+			if (key != null) {
+				positions.merge(key, index, (first, duplicate) -> -1);
 			}
 		}
 
 		MultiSearchResultMetadata[] matched = null;
 		int matchCount = 0;
-		for (MultiSearchResultMetadata entry : metadata) {
-			QueryIdentity key = new QueryIdentity(entry.indexUid(), entry.query());
+		for (int wireIndex = 0; wireIndex < metadata.size(); wireIndex++) {
+			MultiSearchResultMetadata entry = metadata.get(wireIndex);
+			QueryIdentity query = new QueryIdentity(entry.indexUid(), entry.query());
+			JsonNode hits = null;
+			if (repeated.contains(query)) {
+				hits = wireResults == null ? null : wireResults.path(wireIndex).path("hits");
+				if (hits == null || !hits.isArray()) {
+					continue;
+				}
+			}
+			ResultIdentity key = new ResultIdentity(query, hits);
 			Integer position = positions.get(key);
 			if (position == null || position < 0) {
 				continue;
@@ -132,7 +148,63 @@ public final class MeilisearchJsonHandler implements JsonHandler {
 		return matchCount == 0 ? List.of() : Arrays.asList(matched);
 	}
 
+	@Nullable
+	private static JsonNode readWireResults(String json) {
+		try {
+			return HIT_COMPARISON_MAPPER.readTree(json).path("results");
+		} catch (IOException e) {
+			return null;
+		}
+	}
+
+	@Nullable
+	private static ResultIdentity decodedIdentity(MultiSearchResult response, Set<QueryIdentity> repeated,
+			boolean canCompareHits) {
+
+		QueryIdentity query = new QueryIdentity(response.getIndexUid(), response.getQuery());
+		if (query.indexUid() == null) {
+			return null;
+		}
+		if (!repeated.contains(query)) {
+			return new ResultIdentity(query, null);
+		}
+		if (!canCompareHits || response.getHits() == null) {
+			return null;
+		}
+
+		try {
+			return new ResultIdentity(query, HIT_COMPARISON_MAPPER.valueToTree(response.getHits()));
+		} catch (IllegalArgumentException e) {
+			// A custom codec may return hit values that cannot be projected back to JSON.
+			return null;
+		}
+	}
+
+	private static Set<QueryIdentity> repeatedQueries(List<MultiSearchResultMetadata> metadata,
+			MultiSearchResult[] responses) {
+
+		Set<QueryIdentity> seen = new HashSet<>();
+		Set<QueryIdentity> repeated = new HashSet<>();
+		for (MultiSearchResultMetadata entry : metadata) {
+			QueryIdentity query = new QueryIdentity(entry.indexUid(), entry.query());
+			if (!seen.add(query)) {
+				repeated.add(query);
+			}
+		}
+		seen.clear();
+		for (MultiSearchResult response : responses) {
+			QueryIdentity query = new QueryIdentity(response.getIndexUid(), response.getQuery());
+			if (!seen.add(query)) {
+				repeated.add(query);
+			}
+		}
+		return repeated;
+	}
+
 	private record QueryIdentity(@Nullable String indexUid, @Nullable String query) {
+	}
+
+	private record ResultIdentity(QueryIdentity query, @Nullable JsonNode hits) {
 	}
 
 	/**
