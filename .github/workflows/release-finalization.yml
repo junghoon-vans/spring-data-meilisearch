@@ -79,8 +79,8 @@ jobs:
           distribution: temurin
           cache: maven
 
-      - name: Resolve release dependencies
-        run: ./mvnw -B -ntp dependency:resolve
+      - name: Build release artifacts without publishing
+        run: ./mvnw -B -ntp package -DskipTests -P central
 
       - name: Push or resume release commit
         id: commit
