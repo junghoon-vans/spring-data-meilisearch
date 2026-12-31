@@ -47,10 +47,9 @@ public class MeilisearchClient extends Client {
 	}
 
 	public MeilisearchClient(ClientConfiguration clientConfiguration, JsonHandler jsonHandler) {
-		this(
-				new Config(clientConfiguration.getHostUrl(), clientConfiguration.getApiKey(),
-						new MeilisearchJsonHandler(jsonHandler), clientConfiguration.getClientAgents()),
-				clientConfiguration, jsonHandler);
+		this(new Config(clientConfiguration.getHostUrl(), clientConfiguration.getApiKey(),
+				jsonHandler instanceof MeilisearchJsonHandler ? jsonHandler : new MeilisearchJsonHandler(jsonHandler),
+				clientConfiguration.getClientAgents()), clientConfiguration, jsonHandler);
 	}
 
 	private MeilisearchClient(Config config, ClientConfiguration clientConfiguration, JsonHandler jsonHandler) {

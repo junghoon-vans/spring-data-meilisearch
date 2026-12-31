@@ -134,7 +134,12 @@ responses, the query index refers to the decoded order, not the original request
 Each entry describes its hit span in the flattened list. Wire totals and pagination fields are available when the
 decoded result can be matched to the wire response. Exact `totalHits` and `estimatedTotalHits` remain separate.
 The configured handler still decodes the SDK's original `Results<MultiSearchResult>` type; capturing wire metadata
-does not replace the decoded hit objects.
+does not replace the decoded hit objects. Repeated responses that are indistinguishable after decoding cannot
+be matched reliably with a decoder whose ordering is unknown. If a handler is known to preserve both result order
+and count, supply it using `MeilisearchJsonHandler.preservingMultiSearchOrder(...)`. For example, pass
+`MeilisearchJsonHandler.preservingMultiSearchOrder(new JacksonJsonHandler())` as the client's JSON handler when using
+the SDK's default Jackson configuration. Do not use this adapter if a custom mapper can reorder, remove, or duplicate
+responses.
 
 For example, when two queries search the same index on different pages, each response can report the same exact total
 even though their returned hits are flattened together:

@@ -46,6 +46,7 @@ import com.meilisearch.sdk.model.MultiSearchResult;
 import com.meilisearch.sdk.model.Results;
 import com.sun.net.httpserver.HttpServer;
 
+import io.vanslog.spring.data.meilisearch.client.msc.MeilisearchJsonHandler;
 import io.vanslog.spring.data.meilisearch.client.msc.ResponseConverter;
 import io.vanslog.spring.data.meilisearch.core.SearchHits;
 import io.vanslog.spring.data.meilisearch.core.SearchResponseMetadata;
@@ -198,7 +199,8 @@ class MeilisearchClientMultiSearchMetadataTests {
 
 	@Test // GH-284
 	void shouldPreserveWireOrderForIndistinguishableEmptyJacksonPages() throws Exception {
-		SearchHits<MetadataMovie> hits = decodeResults(new JacksonJsonHandler(), "first", emptyResponses(0, 0));
+		JsonHandler handler = MeilisearchJsonHandler.preservingMultiSearchOrder(new JacksonJsonHandler());
+		SearchHits<MetadataMovie> hits = decodeResults(handler, "first", emptyResponses(0, 0));
 
 		assertThat(hits.getSearchHits()).isEmpty();
 		assertThat(hits.getResponseMetadata()).extracting(SearchResponseMetadata::getPage).containsExactly(2, 4);
@@ -207,13 +209,22 @@ class MeilisearchClientMultiSearchMetadataTests {
 	}
 
 	@Test // GH-284
-	void shouldNotAttachPaginationAfterReorderingDistinguishableEmptyResults() throws Exception {
-		SearchHits<MetadataMovie> hits = decodeResults(rearrangingJacksonHandler(results -> results.add(results.remove(0))),
-				"first", emptyResponses(8, 13));
+	void shouldKeepPaginationForIdenticalNonemptyHitsWithAnOrderPreservingJacksonHandler() throws Exception {
+		JsonHandler handler = MeilisearchJsonHandler.preservingMultiSearchOrder(new JacksonJsonHandler());
+		SearchHits<MetadataMovie> hits = decodeTwoResults(handler, "first", "one", "first");
 
-		assertThat(hits.getResponseMetadata()).extracting(SearchResponseMetadata::getProcessingTimeMs).containsExactly(13,
-				8);
-		assertThat(hits.getResponseMetadata()).extracting(SearchResponseMetadata::getPage).containsOnlyNulls();
+		assertThat(hits.getSearchHits()).hasSize(2);
+		assertThat(hits.getResponseMetadata()).extracting(SearchResponseMetadata::getPage).containsExactly(2, 4);
+		assertThat(hits.getResponseMetadata()).extracting(SearchResponseMetadata::getTotalHits).containsExactly(7L, 11L);
+	}
+
+	@Test // GH-284
+	void shouldNotGuessPagesForIndistinguishableEmptyResultsFromACustomDecoder() throws Exception {
+		SearchHits<MetadataMovie> hits = decodeResults(rearrangingJacksonHandler(results -> results.add(results.remove(0))),
+				"first", emptyResponses(0, 0));
+
+		assertThat(hits.getSearchHits()).isEmpty();
+		assertThat(hits.getResponseMetadata()).hasSize(2).extracting(SearchResponseMetadata::getPage).containsOnlyNulls();
 	}
 
 	private static String emptyResponses(int firstTime, int secondTime) {
