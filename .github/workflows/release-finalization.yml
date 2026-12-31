@@ -195,16 +195,28 @@ jobs:
         env:
           RELEASE_TOKEN: ${{ secrets.RELEASE_TOKEN }}
         run: |
-          : "${RELEASE_TOKEN:?RELEASE_TOKEN is required to push the next snapshot commit}"
           test "$(git rev-parse HEAD)" = "$RELEASE_SHA"
-          main_ref=$(git ls-remote origin refs/heads/main)
-          if [ "$main_ref" != "$(printf '%s\trefs/heads/main' "$RELEASE_SHA")" ]; then
-            echo "::error::main moved after $RELEASE_SHA. Prepare the next snapshot from the current main instead."
+          node .github/scripts/release-finalization.mjs rewrite pom.xml
+          git add -- pom.xml
+
+          subject='Prepare next development iteration.'
+          main_ref=$(git ls-remote --exit-code origin refs/heads/main)
+          main_sha=${main_ref%%$'\t'*}
+          if [ "$main_sha" != "$RELEASE_SHA" ]; then
+            git fetch --no-tags --depth=2 origin "$main_sha"
+            if [ "$(git rev-list --parents -n 1 "$main_sha")" = "$main_sha $RELEASE_SHA" ] &&
+               [ "$(git show -s --format=%s "$main_sha")" = "$subject" ] &&
+               [ "$(git rev-parse "$main_sha^{tree}")" = "$(git write-tree)" ]; then
+              echo "Next snapshot was already pushed as $main_sha."
+              exit 0
+            fi
+
+            echo "::error::main moved after $RELEASE_SHA and does not match the planned snapshot."
             exit 1
           fi
-          node .github/scripts/release-finalization.mjs rewrite pom.xml
+
+          : "${RELEASE_TOKEN:?RELEASE_TOKEN is required to push the next snapshot commit}"
           git config user.name 'github-actions[bot]'
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
-          git add -- pom.xml
-          git commit -m 'Prepare next development iteration.'
+          git commit -m "$subject"
           git push "https://x-access-token:${RELEASE_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" HEAD:refs/heads/main

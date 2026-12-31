@@ -1,5 +1,10 @@
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import test from 'node:test';
+import { fileURLToPath } from 'node:url';
 
 import {
 	assertReleaseCommitSubject,
@@ -117,4 +122,28 @@ test('refuses to prepare from a release or partially migrated snapshot', () => {
 	const mixed = rewritePomToNextSnapshot(releasePom).pomXml.replace(
 		'<springdata.commons>3.3.13-SNAPSHOT</springdata.commons>', '<springdata.commons>3.3.13</springdata.commons>');
 	assert.throws(() => prepareReleasePom(mixed, '0.8.2'), /snapshot version for springdataCommonsVersion/);
+});
+
+test('CLI emits release metadata only for the prepared release and exact commit subject', (t) => {
+	const directory = mkdtempSync(join(tmpdir(), 'release-cli-'));
+	t.after(() => rmSync(directory, { recursive: true, force: true }));
+	const pom = join(directory, 'pom.xml');
+	const cli = fileURLToPath(new URL('./release-finalization.mjs', import.meta.url));
+	const run = (command, ...args) => spawnSync(process.execPath, [cli, command, pom, ...args], { encoding: 'utf8' });
+	writeFileSync(pom, rewritePomToNextSnapshot(releasePom).pomXml);
+
+	assert.equal(run('prepare', '0.9.0').status, 0);
+	const rejected = run('inspect', 'Release 0.9.0. (#299)');
+	assert.equal(rejected.status, 1);
+	assert.equal(rejected.stdout, '');
+
+	const inspected = run('inspect', 'Release 0.9.0.');
+	assert.equal(inspected.status, 0);
+	assert.match(inspected.stdout, /^tag=v0\.9\.0$/m);
+	assert.match(inspected.stdout, /^next_version=0\.9\.1-SNAPSHOT$/m);
+
+	const rewritten = run('rewrite');
+	assert.equal(rewritten.status, 0);
+	assert.match(rewritten.stdout, /^next_version=0\.9\.1-SNAPSHOT$/m);
+	assert.match(run('inspect', 'Prepare next development iteration.').stdout, /^release=false$/m);
 });

@@ -35,7 +35,7 @@
         <sonar.issue.ignore.multicriteria>queryFactoryBraceStyle</sonar.issue.ignore.multicriteria>
         <sonar.issue.ignore.multicriteria.queryFactoryBraceStyle.ruleKey>java:S1106</sonar.issue.ignore.multicriteria.queryFactoryBraceStyle.ruleKey>
         <sonar.issue.ignore.multicriteria.queryFactoryBraceStyle.resourceKey>src/main/java/io/vanslog/spring/data/meilisearch/repository/support/MeilisearchRepositoryFactory.java</sonar.issue.ignore.multicriteria.queryFactoryBraceStyle.resourceKey>
-        <sonar.coverage.exclusions>src/main/kotlin/**/*Extensions.kt</sonar.coverage.exclusions>
+        <sonar.coverage.exclusions>src/main/kotlin/**/*Extensions.kt,.github/scripts/*.test.mjs</sonar.coverage.exclusions>
     </properties>
 
     <developers>

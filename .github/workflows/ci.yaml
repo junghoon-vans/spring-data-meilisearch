@@ -21,6 +21,16 @@ jobs:
           cache: 'maven'
       - name: Check Java formatting
         run: ./mvnw formatter:validate -Dformatter.cache.skip=true
+      - name: Set up Node.js for release script tests
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Test release scripts with coverage
+        run: >
+          node --test --experimental-test-coverage
+          --test-reporter=spec --test-reporter-destination=stdout
+          --test-reporter=lcov --test-reporter-destination="${RUNNER_TEMP}/release-coverage.info"
+          .github/scripts/release-finalization.test.mjs
       - name: Cache SonarCloud packages
         uses: actions/cache@v4
         with:
@@ -36,3 +46,4 @@ jobs:
           -Dsonar.host.url=https://sonarcloud.io
           -Dsonar.organization=junghoon-ban
           -Dsonar.projectKey=spring-data-meilisearch
+          -Dsonar.javascript.lcov.reportPaths="${RUNNER_TEMP}/release-coverage.info"
