@@ -17,6 +17,8 @@ package io.vanslog.spring.data.meilisearch.client.msc;
 
 import java.util.List;
 
+import org.springframework.lang.Nullable;
+
 import com.meilisearch.sdk.model.MultiSearchResult;
 import com.meilisearch.sdk.model.Results;
 
@@ -37,6 +39,7 @@ final class MultiSearchResultsWithMetadata extends Results<MultiSearchResult> {
 		this.responseMetadata = responseMetadata;
 	}
 
+	@Nullable
 	MultiSearchResultMetadata getResponseMetadata(int queryIndex) {
 		return responseMetadata.get(queryIndex);
 	}

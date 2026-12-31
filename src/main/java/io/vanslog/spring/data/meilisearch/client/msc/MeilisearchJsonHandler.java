@@ -17,7 +17,10 @@ package io.vanslog.spring.data.meilisearch.client.msc;
 
 import java.io.IOException;
 import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 
 import org.springframework.lang.Nullable;
 
@@ -26,6 +29,7 @@ import com.fasterxml.jackson.core.JsonParser;
 import com.fasterxml.jackson.core.JsonToken;
 import com.meilisearch.sdk.exceptions.JsonDecodingException;
 import com.meilisearch.sdk.exceptions.MeilisearchException;
+import com.meilisearch.sdk.json.GsonJsonHandler;
 import com.meilisearch.sdk.json.JsonHandler;
 import com.meilisearch.sdk.model.MultiSearchResult;
 import com.meilisearch.sdk.model.Results;
@@ -64,24 +68,77 @@ public final class MeilisearchJsonHandler implements JsonHandler {
 			return delegate.decode(source, clazz, types);
 		}
 
-		List<MultiSearchResultMetadata> metadata = readMultiSearchMetadata(source);
-		Results<MultiSearchResult> results = (Results<MultiSearchResult>) delegate.decode(source, clazz, types);
-		MultiSearchResult[] responses = results.getResults();
-		if (responses == null || responses.length != metadata.size()) {
-			throw new JsonDecodingException("The multi-search response metadata did not match its result count.");
+		T decoded = delegate.decode(source, clazz, types);
+		if (!(source instanceof String json) || !(decoded instanceof Results<?> sdkResults)) {
+			return decoded;
 		}
 
-		return (T) new MultiSearchResultsWithMetadata(results, metadata);
+		Results<MultiSearchResult> results = (Results<MultiSearchResult>) sdkResults;
+		MultiSearchResult[] responses = results.getResults();
+		if (responses == null || responses.length == 0) {
+			return decoded;
+		}
+
+		List<MultiSearchResultMetadata> metadata;
+		try {
+			metadata = readMultiSearchMetadata(json);
+		} catch (JsonDecodingException e) {
+			// Optional wire metadata must not reject a response accepted by the configured codec.
+			return decoded;
+		}
+
+		// The stock Gson decoder preserves positions, even for repeated queries with identical SDK fields.
+		if (delegate.getClass() == GsonJsonHandler.class && metadata.size() == responses.length) {
+			return (T) new MultiSearchResultsWithMetadata(results, metadata);
+		}
+
+		List<MultiSearchResultMetadata> matched = matchByQuery(metadata, responses);
+		return matched.isEmpty() ? decoded : (T) new MultiSearchResultsWithMetadata(results, matched);
+	}
+
+	private static List<MultiSearchResultMetadata> matchByQuery(List<MultiSearchResultMetadata> metadata,
+			MultiSearchResult[] responses) {
+
+		Map<QueryIdentity, Integer> positions = new HashMap<>();
+		for (int index = 0; index < responses.length; index++) {
+			MultiSearchResult response = responses[index];
+			if (response.getIndexUid() != null) {
+				positions.merge(new QueryIdentity(response.getIndexUid(), response.getQuery()), index,
+						(first, duplicate) -> -1);
+			}
+		}
+
+		MultiSearchResultMetadata[] matched = null;
+		int matchCount = 0;
+		for (MultiSearchResultMetadata entry : metadata) {
+			QueryIdentity key = new QueryIdentity(entry.indexUid(), entry.query());
+			Integer position = positions.get(key);
+			if (position == null || position < 0) {
+				continue;
+			}
+			if (matched == null) {
+				matched = new MultiSearchResultMetadata[responses.length];
+			}
+			if (matched[position] == null) {
+				matched[position] = entry;
+				matchCount++;
+			} else {
+				// A repeated wire identity cannot establish which result the codec kept.
+				positions.remove(key);
+				matched[position] = null;
+				matchCount--;
+			}
+		}
+		return matchCount == 0 ? List.of() : Arrays.asList(matched);
+	}
+
+	private record QueryIdentity(@Nullable String indexUid, @Nullable String query) {
 	}
 
 	/**
 	 * Projects response metadata while streaming past hits, avoiding a second materialized copy of hit documents.
 	 */
-	private static List<MultiSearchResultMetadata> readMultiSearchMetadata(Object source) {
-
-		if (!(source instanceof String json)) {
-			throw new JsonDecodingException("The multi-search response body was not JSON text.");
-		}
+	private static List<MultiSearchResultMetadata> readMultiSearchMetadata(String json) {
 
 		List<MultiSearchResultMetadata> metadata = new ArrayList<>();
 		try (JsonParser parser = JSON_FACTORY.createParser(json)) {

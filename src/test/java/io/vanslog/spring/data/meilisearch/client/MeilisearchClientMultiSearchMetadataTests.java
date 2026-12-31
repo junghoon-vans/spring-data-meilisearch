@@ -22,6 +22,7 @@ import java.io.OutputStream;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.util.Locale;
+import java.util.function.Consumer;
 
 import org.junit.jupiter.api.Test;
 
@@ -32,8 +33,11 @@ import com.fasterxml.jackson.databind.JsonDeserializer;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.module.SimpleModule;
+import com.fasterxml.jackson.databind.node.ArrayNode;
+import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.meilisearch.sdk.IndexSearchRequest;
 import com.meilisearch.sdk.MultiSearchRequest;
+import com.meilisearch.sdk.exceptions.JsonDecodingException;
 import com.meilisearch.sdk.exceptions.MeilisearchException;
 import com.meilisearch.sdk.json.GsonJsonHandler;
 import com.meilisearch.sdk.json.JacksonJsonHandler;
@@ -98,7 +102,8 @@ class MeilisearchClientMultiSearchMetadataTests {
 		module.addDeserializer(MultiSearchResult.class, new JsonDeserializer<MultiSearchResult>() {
 			@Override
 			public MultiSearchResult deserialize(JsonParser parser, DeserializationContext context) throws IOException {
-				JsonNode tree = parser.readValueAsTree();
+				ObjectNode tree = parser.readValueAsTree();
+				tree.put("processingTimeMs", 21);
 				MultiSearchResult result = delegate.treeToValue(tree, MultiSearchResult.class);
 				result.getHits().forEach(hit -> hit.put("title", hit.get("title").toString().toUpperCase(Locale.ROOT)));
 				return result;
@@ -107,7 +112,7 @@ class MeilisearchClientMultiSearchMetadataTests {
 		JsonHandler handler = new JacksonJsonHandler(
 				new ObjectMapper().disable(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES).registerModule(module));
 		HttpServer server = serverRespondingWith("""
-				{"results":[{"hits":[{"id":"one","title":"wire title"}],"processingTimeMs":2,
+				{"results":[{"hits":[{"id":"one","title":"wire title"}],
 				"query":"wire","indexUid":"movies","totalHits":7,"page":2,"hitsPerPage":1,"totalPages":7}]}
 				""");
 		try {
@@ -123,12 +128,96 @@ class MeilisearchClientMultiSearchMetadataTests {
 			assertThat(hits.getSearchHit(0).getContent().title()).isEqualTo("WIRE TITLE");
 			assertThat(hits.getTotalHits()).isEqualTo(1);
 			assertThat(hits.getTotalHitsRelation()).isEqualTo(TotalHitsRelation.OFF);
+			assertThat(hits.getExecutionDuration().toMillis()).isEqualTo(21);
 			SearchResponseMetadata metadata = hits.getResponseMetadata().get(0);
+			assertThat(metadata.getProcessingTimeMs()).isNull();
 			assertThat(metadata.getTotalHits()).isEqualTo(7L);
 			assertThat(metadata.getEstimatedTotalHits()).isNull();
 			assertThat(metadata.getPage()).isEqualTo(2);
 			assertThat(metadata.getHitsPerPage()).isEqualTo(1);
 			assertThat(metadata.getTotalPages()).isEqualTo(7);
+		} finally {
+			server.stop(0);
+		}
+	}
+
+	@Test // GH-284
+	void shouldPairMetadataWithHitsAfterConfiguredDecoderReordersResults() throws Exception {
+		SearchHits<MetadataMovie> hits = decodeRearrangedResults(results -> results.add(results.remove(0)));
+
+		assertThat(hits.getSearchHit(0).getContent().id()).isEqualTo("two");
+		assertThat(hits.getSearchHit(1).getContent().id()).isEqualTo("one");
+		assertThat(hits.getResponseMetadata()).extracting(SearchResponseMetadata::getPage).containsExactly(4, 2);
+		assertThat(hits.getResponseMetadata()).extracting(SearchResponseMetadata::getTotalHits).containsExactly(11L, 7L);
+	}
+
+	@Test // GH-284
+	void shouldKeepRemainingResultWhenConfiguredDecoderDropsAnEntry() throws Exception {
+		SearchHits<MetadataMovie> hits = decodeRearrangedResults(results -> results.remove(0));
+
+		assertThat(hits.getSearchHits()).hasSize(1);
+		assertThat(hits.getSearchHit(0).getContent().id()).isEqualTo("two");
+		assertThat(hits.getResponseMetadata()).extracting(SearchResponseMetadata::getPage).containsExactly(4);
+		assertThat(hits.getResponseMetadata()).extracting(SearchResponseMetadata::getTotalHits).containsExactly(11L);
+	}
+
+	@Test // GH-284
+	void shouldNotAttachAmbiguousPaginationToRepeatedDecodedQueries() throws Exception {
+		SearchHits<MetadataMovie> hits = decodeRearrangedResults(results -> results.add(results.remove(0)), "first");
+
+		assertThat(hits.getSearchHit(0).getContent().id()).isEqualTo("two");
+		assertThat(hits.getSearchHit(1).getContent().id()).isEqualTo("one");
+		assertThat(hits.getResponseMetadata()).hasSize(2).extracting(SearchResponseMetadata::getPage).containsOnlyNulls();
+	}
+
+	@Test // GH-284
+	void shouldKeepWireOrderForRepeatedQueriesWithTheStockDecoder() throws Exception {
+		SearchHits<MetadataMovie> hits = decodeTwoResults(new GsonJsonHandler(), "first");
+
+		assertThat(hits.getResponseMetadata()).extracting(SearchResponseMetadata::getPage).containsExactly(2, 4);
+	}
+
+	private static SearchHits<MetadataMovie> decodeRearrangedResults(Consumer<ArrayNode> rearrange) throws Exception {
+		return decodeRearrangedResults(rearrange, "second");
+	}
+
+	private static SearchHits<MetadataMovie> decodeRearrangedResults(Consumer<ArrayNode> rearrange, String secondIndex)
+			throws Exception {
+
+		ObjectMapper mapper = new ObjectMapper();
+		JsonHandler handler = new JacksonJsonHandler() {
+			@Override
+			public <T> T decode(Object source, Class<T> type, Class<?>... parameters) throws MeilisearchException {
+				if (type == Results.class && parameters.length == 1 && parameters[0] == MultiSearchResult.class) {
+					try {
+						JsonNode response = mapper.readTree((String) source);
+						rearrange.accept((ArrayNode) response.get("results"));
+						source = mapper.writeValueAsString(response);
+					} catch (IOException e) {
+						throw new JsonDecodingException(e);
+					}
+				}
+				return super.decode(source, type, parameters);
+			}
+		};
+		return decodeTwoResults(handler, secondIndex);
+	}
+
+	private static SearchHits<MetadataMovie> decodeTwoResults(JsonHandler handler, String secondIndex) throws Exception {
+		HttpServer server = serverRespondingWith("""
+				{"results":[
+				  {"hits":[{"id":"one","title":"first"}],"query":"same","indexUid":"first","totalHits":7,"page":2},
+				  {"hits":[{"id":"two","title":"second"}],"query":"same","indexUid":"%s","totalHits":11,"page":4}
+				]}
+				""".formatted(secondIndex));
+		try {
+			ClientConfiguration configuration = ClientConfiguration.builder()
+					.connectedTo("http://127.0.0.1:" + server.getAddress().getPort()).withApiKey("test-key").build();
+			MeilisearchClient client = new MeilisearchClient(configuration, handler);
+			MultiSearchRequest request = new MultiSearchRequest();
+			request.addQuery(IndexSearchRequest.builder().indexUid("first").q("same").page(2).build());
+			request.addQuery(IndexSearchRequest.builder().indexUid(secondIndex).q("same").page(4).build());
+			return new ResponseConverter().mapResults(client.multiSearch(request), MetadataMovie.class);
 		} finally {
 			server.stop(0);
 		}

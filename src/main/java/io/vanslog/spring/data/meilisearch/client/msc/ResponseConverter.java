@@ -153,7 +153,7 @@ public class ResponseConverter {
 			int hitCount, @Nullable MultiSearchResultMetadata capturedMetadata) {
 
 		Integer processingTimeMs = capturedMetadata != null ? capturedMetadata.processingTimeMs()
-				: result.getProcessingTimeMs();
+				: Integer.valueOf(result.getProcessingTimeMs());
 		Long estimatedTotalHits;
 		if (capturedMetadata != null) {
 			estimatedTotalHits = capturedMetadata.estimatedTotalHits();
@@ -227,8 +227,7 @@ public class ResponseConverter {
 			SearchResponseMetadata metadata = mapResponseMetadata(result, queryIndex, firstHitIndex, hitCount,
 					capturedMetadata);
 			responseMetadata.add(metadata);
-			maxProcessingTime = Math.max(maxProcessingTime,
-					metadata.getProcessingTimeMs() != null ? metadata.getProcessingTimeMs() : 0);
+			maxProcessingTime = Math.max(maxProcessingTime, result.getProcessingTimeMs());
 			firstHitIndex += hitCount;
 		}
 
