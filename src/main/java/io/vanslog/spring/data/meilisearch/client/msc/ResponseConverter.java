@@ -227,7 +227,8 @@ public class ResponseConverter {
 			SearchResponseMetadata metadata = mapResponseMetadata(result, queryIndex, firstHitIndex, hitCount,
 					capturedMetadata);
 			responseMetadata.add(metadata);
-			maxProcessingTime = Math.max(maxProcessingTime, result.getProcessingTimeMs());
+			int processingTime = result.getProcessingTimeMs();
+			maxProcessingTime = queryIndex == 0 ? processingTime : Math.max(maxProcessingTime, processingTime);
 			firstHitIndex += hitCount;
 		}
 

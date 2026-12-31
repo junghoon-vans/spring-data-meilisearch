@@ -25,6 +25,8 @@ import java.util.Locale;
 import java.util.function.Consumer;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import com.fasterxml.jackson.core.JsonParser;
 import com.fasterxml.jackson.databind.DeserializationContext;
@@ -96,15 +98,16 @@ class MeilisearchClientMultiSearchMetadataTests {
 		assertMetadata(MeilisearchJsonHandler.preservingMultiSearchOrder(new JacksonJsonHandler()));
 	}
 
-	@Test // GH-284
-	void shouldPreserveCustomSdkResultDeserializationAndPaginationMetadata() throws Exception {
+	@ParameterizedTest // GH-284
+	@ValueSource(ints = { 21, -1 })
+	void shouldPreserveCustomSdkResultDeserializationAndPaginationMetadata(int decodedTime) throws Exception {
 		ObjectMapper delegate = new ObjectMapper().disable(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES);
 		SimpleModule module = new SimpleModule();
 		module.addDeserializer(MultiSearchResult.class, new JsonDeserializer<MultiSearchResult>() {
 			@Override
 			public MultiSearchResult deserialize(JsonParser parser, DeserializationContext context) throws IOException {
 				ObjectNode tree = parser.readValueAsTree();
-				tree.put("processingTimeMs", 21);
+				tree.put("processingTimeMs", decodedTime);
 				MultiSearchResult result = delegate.treeToValue(tree, MultiSearchResult.class);
 				result.getHits().forEach(hit -> hit.put("title", hit.get("title").toString().toUpperCase(Locale.ROOT)));
 				return result;
@@ -129,7 +132,7 @@ class MeilisearchClientMultiSearchMetadataTests {
 			assertThat(hits.getSearchHit(0).getContent().title()).isEqualTo("WIRE TITLE");
 			assertThat(hits.getTotalHits()).isEqualTo(1);
 			assertThat(hits.getTotalHitsRelation()).isEqualTo(TotalHitsRelation.OFF);
-			assertThat(hits.getExecutionDuration().toMillis()).isEqualTo(21);
+			assertThat(hits.getExecutionDuration().toMillis()).isEqualTo(decodedTime);
 			SearchResponseMetadata metadata = hits.getResponseMetadata().get(0);
 			assertThat(metadata.getProcessingTimeMs()).isNull();
 			assertThat(metadata.getTotalHits()).isEqualTo(7L);
@@ -283,6 +286,7 @@ class MeilisearchClientMultiSearchMetadataTests {
 			Results<MultiSearchResult> results = client.multiSearch(new MultiSearchRequest());
 
 			assertThat(results.getResults()).isEmpty();
+			assertThat(new ResponseConverter().mapResults(results, MetadataMovie.class).getExecutionDuration()).isZero();
 		} finally {
 			server.stop(0);
 		}
