@@ -1,0 +1,20 @@
+merge_protections_settings:
+  auto_merge_conditions:
+    - base = main
+    - '-draft'
+    - '-head ~= ^release[-/]'
+    - '-title ~= (?i)^release\s'
+    - '-files ~= ^(\.mergify\.ya?ml|\.mergify/config\.ya?ml|\.github/mergify\.ya?ml)\Z'
+
+merge_protections:
+  - name: Spring Data Meilisearch review and validation
+    if:
+      - base = main
+    success_conditions:
+      - or:
+          - 'approved-reviews-by = sha-137[bot]'
+          - 'approved-reviews-by = junghoon-vans'
+      - '#changes-requested-reviews-by = 0'
+      - '#commits-behind = 0'
+      - check-success = @github-actions/SonarCloud
+      - check-success = @sonarqubecloud/SonarCloud Code Analysis
