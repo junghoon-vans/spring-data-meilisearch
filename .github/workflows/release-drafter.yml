@@ -5,6 +5,10 @@ on:
       - main
 jobs:
   update_release_draft:
+    # The manual release workflow owns the draft until the snapshot commit is pushed.
+    if: >
+      !startsWith(github.event.head_commit.message, 'Release ') ||
+      github.event.head_commit.author.email != '41898282+github-actions[bot]@users.noreply.github.com'
     runs-on: ubuntu-latest
     steps:
       - uses: release-drafter/release-drafter@v6

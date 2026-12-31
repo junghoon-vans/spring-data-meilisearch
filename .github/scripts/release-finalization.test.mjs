@@ -5,6 +5,7 @@ import {
 	assertReleaseCommitSubject,
 	detectReleaseState,
 	incrementPatch,
+	prepareReleasePom,
 	readPomVersions,
 	rewritePomToNextSnapshot,
 } from './release-finalization.mjs';
@@ -88,4 +89,32 @@ test('refuses to rewrite non-release pom', () => {
 	const snapshotPom = releasePom.replace('<version>0.8.1</version>', '<version>0.8.2-SNAPSHOT</version>');
 
 	assert.throws(() => rewritePomToNextSnapshot(snapshotPom), /Cannot rewrite a non-release POM/);
+});
+
+test('prepares a patch release or a new minor release from the same snapshot', () => {
+	const snapshot = rewritePomToNextSnapshot(releasePom).pomXml;
+
+	assert.deepEqual(readPomVersions(prepareReleasePom(snapshot, '0.8.2')), {
+		projectVersion: '0.8.2',
+		parentVersion: '3.3.13',
+		springdataCommonsVersion: '3.3.13',
+	});
+	assert.equal(readPomVersions(prepareReleasePom(snapshot, '0.10.0')).projectVersion, '0.10.0');
+});
+
+test('rejects downgrades and versions that cannot become a stable Maven release', () => {
+	const snapshot = rewritePomToNextSnapshot(releasePom).pomXml;
+
+	assert.throws(() => prepareReleasePom(snapshot, '0.8.1'), /older than 0\.8\.2-SNAPSHOT/);
+	for (const version of ['0.8.02', '0.8.2-SNAPSHOT', '0.8.2\n']) {
+		assert.throws(() => prepareReleasePom(snapshot, version), /must be semver/);
+	}
+});
+
+test('refuses to prepare from a release or partially migrated snapshot', () => {
+	assert.throws(() => prepareReleasePom(releasePom, '0.8.2'), /snapshot version for projectVersion/);
+
+	const mixed = rewritePomToNextSnapshot(releasePom).pomXml.replace(
+		'<springdata.commons>3.3.13-SNAPSHOT</springdata.commons>', '<springdata.commons>3.3.13</springdata.commons>');
+	assert.throws(() => prepareReleasePom(mixed, '0.8.2'), /snapshot version for springdataCommonsVersion/);
 });

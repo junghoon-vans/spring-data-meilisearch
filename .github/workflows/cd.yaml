@@ -4,13 +4,56 @@ on:
     branches:
       - main
       - develop
+  workflow_call:
+    inputs:
+      release_sha:
+        required: true
+        type: string
+    secrets:
+      CENTRAL_USERNAME:
+        required: true
+      CENTRAL_TOKEN:
+        required: true
+      GPG_PRIVATE_KEY:
+        required: true
+      GPG_PASSPHRASE:
+        required: true
+
+permissions:
+  contents: read
+
 jobs:
   deploy:
     name: Deploy
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.release_sha || github.sha }}
+          persist-credentials: false
+
+      - name: Check deployment mode
+        id: mode
+        env:
+          RELEASE_SHA: ${{ inputs.release_sha }}
+        run: |
+          if [ -n "$RELEASE_SHA" ]; then
+            test "$(git rev-parse HEAD)" = "$RELEASE_SHA"
+            subject="$(git log -1 --format=%s)"
+            node .github/scripts/release-finalization.mjs inspect pom.xml "$subject" >> "$GITHUB_OUTPUT"
+            grep -qx 'release=true' "$GITHUB_OUTPUT"
+            echo 'deploy=true' >> "$GITHUB_OUTPUT"
+          else
+            node --input-type=module <<'NODE' >> "$GITHUB_OUTPUT"
+          import { readFileSync } from 'node:fs';
+          import { readPomVersions } from './.github/scripts/release-finalization.mjs';
+          const { projectVersion } = readPomVersions(readFileSync('pom.xml', 'utf8'));
+          console.log(`deploy=${projectVersion.endsWith('-SNAPSHOT')}`);
+          NODE
+          fi
+
       - name: Set up Central Publishing credentials
+        if: steps.mode.outputs.deploy == 'true'
         uses: actions/setup-java@v4
         with:
           java-version: 17
@@ -23,6 +66,7 @@ jobs:
           gpg-passphrase: GPG_PASSPHRASE
 
       - name: Deploy to Central Publishing
+        if: steps.mode.outputs.deploy == 'true'
         run: ./mvnw deploy -DskipTests -P central
         env:
           CENTRAL_USERNAME: ${{ secrets.CENTRAL_USERNAME }}
