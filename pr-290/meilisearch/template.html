@@ -604,20 +604,26 @@ SearchHits&lt;Movie&gt; combined = operations.multiSearch(queries, Movie.class);
 </div>
 </div>
 <div class="paragraph">
-<p>Non-federated multi-search flattens per-query hits into one <code>SearchHits</code> list in query order; it does not return a
-separate <code>SearchHits</code> object for each query or an aggregate total.</p>
+<p>Non-federated multi-search flattens per-query hits into one <code>SearchHits</code> list. It does not return a separate
+<code>SearchHits</code> object for each query or an aggregate total.</p>
 </div>
 <div class="paragraph">
-<p>For non-federated multi-search, <code>combined.getResponseMetadata()</code> contains one <code>SearchResponseMetadata</code> entry per
-submitted query in request order, including queries with no returned hits. Each entry reports its query index, the first
-hit&#8217;s index in the flattened list, the returned-hit count, and any exact total, estimated total, or pagination fields
-present in that response. Exact <code>totalHits</code> and <code>estimatedTotalHits</code> remain separate; a missing exact total is not
-inferred from an estimate.</p>
+<p><code>combined.getResponseMetadata()</code> contains one <code>SearchResponseMetadata</code> entry per decoded response, including responses
+with no hits. With the default decoder, entries follow request order. If a custom <code>JsonHandler</code> reorders or drops
+responses, the query index refers to the decoded order, not the original request position.</p>
 </div>
 <div class="paragraph">
-<p>The configured <code>JsonHandler</code> still decodes the SDK&#8217;s original <code>Results&lt;MultiSearchResult&gt;</code> type, so custom
-deserializers registered for <code>MultiSearchResult</code> remain effective. Pagination metadata is captured separately
-from the wire response without replacing the decoded hit objects.</p>
+<p>Each entry describes its hit span in the flattened list. The default Gson handler also supplies wire totals and
+pagination fields. Exact <code>totalHits</code> and <code>estimatedTotalHits</code> remain separate.
+With another handler, wire-only fields such as the exact total and page number stay unset unless the handler is
+explicitly declared order-preserving. The configured handler still decodes the SDK&#8217;s original
+<code>Results&lt;MultiSearchResult&gt;</code> type; capturing wire metadata does not replace the decoded hit objects.</p>
+</div>
+<div class="paragraph">
+<p>If a handler preserves result order and count, supply it using <code>MeilisearchJsonHandler.preservingMultiSearchOrder(&#8230;&#8203;)</code>.
+For example, pass <code>MeilisearchJsonHandler.preservingMultiSearchOrder(new JacksonJsonHandler())</code> as the client&#8217;s
+JSON handler when using the SDK&#8217;s default Jackson configuration. Do not use this adapter if a custom mapper can
+reorder, remove, or duplicate responses.</p>
 </div>
 <div class="paragraph">
 <p>For example, when two queries search the same index on different pages, each response can report the same exact total
