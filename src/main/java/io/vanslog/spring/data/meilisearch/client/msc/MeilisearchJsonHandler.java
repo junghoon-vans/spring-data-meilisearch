@@ -120,15 +120,10 @@ public final class MeilisearchJsonHandler implements JsonHandler {
 		for (int wireIndex = 0; wireIndex < metadata.size(); wireIndex++) {
 			MultiSearchResultMetadata entry = metadata.get(wireIndex);
 			QueryIdentity query = new QueryIdentity(entry.indexUid(), entry.query());
-			JsonNode hits = null;
-			if (repeated.contains(query)) {
-				hits = wireResults == null ? null : wireResults.path(wireIndex).path("hits");
-				if (hits == null || !hits.isArray()) {
-					continue;
-				}
-			}
-			ResultIdentity key = new ResultIdentity(query, hits);
-			Integer position = positions.get(key);
+			JsonNode wireResult = wireResults == null ? null : wireResults.path(wireIndex);
+			Integer position = repeated.contains(query) && wireResult != null
+					? repeatedPosition(positions, responses, metadata.size(), wireIndex, query, wireResult)
+					: positions.get(new ResultIdentity(query, null));
 			if (position == null || position < 0) {
 				continue;
 			}
@@ -140,12 +135,55 @@ public final class MeilisearchJsonHandler implements JsonHandler {
 				matchCount++;
 			} else {
 				// A repeated wire identity cannot establish which result the codec kept.
-				positions.remove(key);
+				positions.remove(new ResultIdentity(query, wireResult == null ? null : wireResult.path("hits")));
 				matched[position] = null;
 				matchCount--;
 			}
 		}
 		return matchCount == 0 ? List.of() : Arrays.asList(matched);
+	}
+
+	@Nullable
+	private static Integer repeatedPosition(Map<ResultIdentity, Integer> positions, MultiSearchResult[] responses,
+			int wireCount, int wireIndex, QueryIdentity query, JsonNode wireResult) {
+
+		JsonNode hits = wireResult.path("hits");
+		if (!hits.isArray()) {
+			return null;
+		}
+		if (!hits.isEmpty()) {
+			return positions.get(new ResultIdentity(query, hits));
+		}
+
+		// Preserve wire order for indistinguishable empty spans, without guessing after a drop or a reorder that
+		// changes any SDK-visible field.
+		if (wireCount != responses.length) {
+			return null;
+		}
+		MultiSearchResult response = responses[wireIndex];
+		if (response.getHits() == null || !response.getHits().isEmpty()
+				|| !query.equals(new QueryIdentity(response.getIndexUid(), response.getQuery()))
+				|| response.getProcessingTimeMs() != wireResult.path("processingTimeMs").asInt()
+				|| response.getOffset() != wireResult.path("offset").asInt()
+				|| response.getLimit() != wireResult.path("limit").asInt()
+				|| response.getEstimatedTotalHits() != wireResult.path("estimatedTotalHits").asInt()
+				|| !matchesWireField(wireResult.path("facetDistribution"), response.getFacetDistribution())
+				|| !matchesWireField(wireResult.path("facetStats"), response.getFacetStats())
+				|| !matchesWireField(wireResult.path("facetsByIndex"), response.getFacetsByIndex())) {
+			return null;
+		}
+		return wireIndex;
+	}
+
+	private static boolean matchesWireField(JsonNode raw, @Nullable Object decoded) {
+		if (decoded == null) {
+			return raw.isMissingNode() || raw.isNull();
+		}
+		try {
+			return raw.equals(HIT_COMPARISON_MAPPER.valueToTree(decoded));
+		} catch (IllegalArgumentException e) {
+			return false;
+		}
 	}
 
 	@Nullable
@@ -168,7 +206,7 @@ public final class MeilisearchJsonHandler implements JsonHandler {
 		if (!repeated.contains(query)) {
 			return new ResultIdentity(query, null);
 		}
-		if (!canCompareHits || response.getHits() == null) {
+		if (!canCompareHits || response.getHits() == null || response.getHits().isEmpty()) {
 			return null;
 		}
 

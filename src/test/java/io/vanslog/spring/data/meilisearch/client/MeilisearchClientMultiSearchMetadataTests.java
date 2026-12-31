@@ -196,6 +196,35 @@ class MeilisearchClientMultiSearchMetadataTests {
 		assertThat(hits.getResponseMetadata()).extracting(SearchResponseMetadata::getPage).containsExactly(2, 4);
 	}
 
+	@Test // GH-284
+	void shouldPreserveWireOrderForIndistinguishableEmptyJacksonPages() throws Exception {
+		SearchHits<MetadataMovie> hits = decodeResults(new JacksonJsonHandler(), "first", emptyResponses(0, 0));
+
+		assertThat(hits.getSearchHits()).isEmpty();
+		assertThat(hits.getResponseMetadata()).extracting(SearchResponseMetadata::getPage).containsExactly(2, 4);
+		assertThat(hits.getResponseMetadata()).extracting(SearchResponseMetadata::getTotalHits).containsExactly(1L, 1L);
+		assertThat(hits.getResponseMetadata()).extracting(SearchResponseMetadata::getTotalPages).containsExactly(1, 1);
+	}
+
+	@Test // GH-284
+	void shouldNotAttachPaginationAfterReorderingDistinguishableEmptyResults() throws Exception {
+		SearchHits<MetadataMovie> hits = decodeResults(rearrangingJacksonHandler(results -> results.add(results.remove(0))),
+				"first", emptyResponses(8, 13));
+
+		assertThat(hits.getResponseMetadata()).extracting(SearchResponseMetadata::getProcessingTimeMs).containsExactly(13,
+				8);
+		assertThat(hits.getResponseMetadata()).extracting(SearchResponseMetadata::getPage).containsOnlyNulls();
+	}
+
+	private static String emptyResponses(int firstTime, int secondTime) {
+		return """
+				{"results":[
+				  {"hits":[],"query":"same","indexUid":"first","processingTimeMs":%d,"totalHits":1,"page":2,"totalPages":1},
+				  {"hits":[],"query":"same","indexUid":"first","processingTimeMs":%d,"totalHits":1,"page":4,"totalPages":1}
+				]}
+				""".formatted(firstTime, secondTime);
+	}
+
 	private static SearchHits<MetadataMovie> decodeRearrangedResults(Consumer<ArrayNode> rearrange) throws Exception {
 		return decodeRearrangedResults(rearrange, "second");
 	}
@@ -207,9 +236,12 @@ class MeilisearchClientMultiSearchMetadataTests {
 
 	private static SearchHits<MetadataMovie> decodeRearrangedResults(Consumer<ArrayNode> rearrange, String secondIndex,
 			String secondId, String secondTitle) throws Exception {
+		return decodeTwoResults(rearrangingJacksonHandler(rearrange), secondIndex, secondId, secondTitle);
+	}
 
+	private static JsonHandler rearrangingJacksonHandler(Consumer<ArrayNode> rearrange) {
 		ObjectMapper mapper = new ObjectMapper();
-		JsonHandler handler = new JacksonJsonHandler() {
+		return new JacksonJsonHandler() {
 			@Override
 			public <T> T decode(Object source, Class<T> type, Class<?>... parameters) throws MeilisearchException {
 				if (type == Results.class && parameters.length == 1 && parameters[0] == MultiSearchResult.class) {
@@ -224,7 +256,6 @@ class MeilisearchClientMultiSearchMetadataTests {
 				return super.decode(source, type, parameters);
 			}
 		};
-		return decodeTwoResults(handler, secondIndex, secondId, secondTitle);
 	}
 
 	private static SearchHits<MetadataMovie> decodeTwoResults(JsonHandler handler, String secondIndex) throws Exception {
@@ -233,7 +264,7 @@ class MeilisearchClientMultiSearchMetadataTests {
 
 	private static SearchHits<MetadataMovie> decodeTwoResults(JsonHandler handler, String secondIndex, String secondId,
 			String secondTitle) throws Exception {
-		HttpServer server = serverRespondingWith(
+		return decodeResults(handler, secondIndex,
 				"""
 						{"results":[
 						  {"hits":[{"id":"one","title":"first"}],"query":"same","indexUid":"first","totalHits":7,"page":2,"totalPages":7},
@@ -241,6 +272,11 @@ class MeilisearchClientMultiSearchMetadataTests {
 						]}
 						"""
 						.formatted(secondId, secondTitle, secondIndex));
+	}
+
+	private static SearchHits<MetadataMovie> decodeResults(JsonHandler handler, String secondIndex, String response)
+			throws Exception {
+		HttpServer server = serverRespondingWith(response);
 		try {
 			ClientConfiguration configuration = ClientConfiguration.builder()
 					.connectedTo("http://127.0.0.1:" + server.getAddress().getPort()).withApiKey("test-key").build();

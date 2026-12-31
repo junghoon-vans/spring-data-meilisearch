@@ -124,18 +124,17 @@ List<IndexQuery> queries = List.of(
 SearchHits<Movie> combined = operations.multiSearch(queries, Movie.class);
 ----
 
-Non-federated multi-search flattens per-query hits into one `SearchHits` list in query order; it does not return a
-separate `SearchHits` object for each query or an aggregate total.
+Non-federated multi-search flattens per-query hits into one `SearchHits` list. It does not return a separate
+`SearchHits` object for each query or an aggregate total.
 
-For non-federated multi-search, `combined.getResponseMetadata()` contains one `SearchResponseMetadata` entry per
-submitted query in request order, including queries with no returned hits. Each entry reports its query index, the first
-hit's index in the flattened list, the returned-hit count, and any exact total, estimated total, or pagination fields
-present in that response. Exact `totalHits` and `estimatedTotalHits` remain separate; a missing exact total is not
-inferred from an estimate.
+`combined.getResponseMetadata()` contains one `SearchResponseMetadata` entry per decoded response, including responses
+with no hits. With the default decoder, entries follow request order. If a custom `JsonHandler` reorders or drops
+responses, the query index refers to the decoded order, not the original request position.
 
-The configured `JsonHandler` still decodes the SDK's original `Results<MultiSearchResult>` type, so custom
-deserializers registered for `MultiSearchResult` remain effective. Pagination metadata is captured separately
-from the wire response without replacing the decoded hit objects.
+Each entry describes its hit span in the flattened list. Wire totals and pagination fields are available when the
+decoded result can be matched to the wire response. Exact `totalHits` and `estimatedTotalHits` remain separate.
+The configured handler still decodes the SDK's original `Results<MultiSearchResult>` type; capturing wire metadata
+does not replace the decoded hit objects.
 
 For example, when two queries search the same index on different pages, each response can report the same exact total
 even though their returned hits are flattened together:
