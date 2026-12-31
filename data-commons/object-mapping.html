@@ -19,7 +19,7 @@
     <link rel="stylesheet" href="../_/css/vendor/asciidoctor-tabs.css">
 
     <meta name="antora-ui-version" content="v0.4.25"> 
-    <meta name="version" content="4.2.0">
+    <meta name="version" content="4.3.0">
     <meta name="generation" content="data-commons">
     <meta name="versioned-url" content="https://junghoon-vans.github.io/spring-data-meilisearch/data-commons/object-mapping.html">
     <meta name="component" content="data-commons">
@@ -248,14 +248,14 @@
 }(localStorage && localStorage.getItem('theme') || (matchMedia('(prefers-color-scheme: dark)')?.matches && 'dark'))
 </script>
 <div class="body">
-<div class="nav-container" data-component="data-commons" data-version="4.2.0">
+<div class="nav-container" data-component="data-commons" data-version="4.3.0">
   <aside class="nav">
     <div class="panels">
       <div class="nav-panel-menu is-active" data-panel="menu">
         <nav class="nav-menu">
 <div class="context">
   <span class="title">Spring Data Commons</span>
-  <span class="version">4.2.0-SNAPSHOT</span>
+  <span class="version">4.3.0-SNAPSHOT</span>
   <button class="browse-version" id="browse-version">
     <svg
       height="24px"
@@ -478,7 +478,8 @@
 <div class="sectionbody">
 <div class="paragraph">
 <p>This section covers the fundamentals of Spring Data object mapping, object creation, field and property access, mutability and immutability.
-Note, that this section only applies to Spring Data modules that do not use the object mapping of the underlying data store (like JPA).
+This section applies only to Spring Data modules that implement their own object mapping (e.g. MongoDB, Redis, Cassandra, Relational).
+It does not apply to Spring Data JPA, which delegates mapping to the JPA provider.
 Also be sure to consult the store-specific sections for store-specific object mapping, like indexes, customizing column or field names or the like.</p>
 </div>
 <div class="paragraph">
@@ -787,7 +788,7 @@ Even if the intent is that the calculation should be preferred, it&#8217;s impor
 </tr>
 <tr>
 <td><i class="conum" data-value="6"></i><b>6</b></td>
-<td>The <code>summary</code> property transient and will not be persisted as it is annotated with <code>@Transient</code>.
+<td>The <code>summary</code> property is transient and will not be persisted, as it is annotated with <code>@Transient</code>.
 Spring Data doesn&#8217;t use Java&#8217;s <code>transient</code> keyword to exclude properties from being persisted as <code>transient</code> is part of the Java Serialization Framework.
 Note that this property can be used with a persistence constructor, but its value will default to <code>null</code> (or the respective primitive initial value if the property type was a primitive one).</td>
 </tr>
@@ -821,10 +822,11 @@ Constructor-only materialization is up to 30% faster than properties population.
 It&#8217;s an established pattern to rather use static factory methods to expose these variants of the all-args constructor.</p>
 </li>
 <li>
-<p><em>Make sure you adhere to the constraints that allow the generated instantiator and property accessor classes to be used</em>&#8201;&#8212;&#8201;</p>
+<p><em>Make sure you adhere to the constraints that allow the generated instantiator and property accessor classes to be used</em>&#8201;&#8212;&#8201;See the constraints for <a href="#mapping.object-creation.details">object creation</a> and <a href="#mapping.property-population.details">property population</a>.
+Otherwise, Spring Data falls back to reflection.</p>
 </li>
 <li>
-<p><em>For identifiers to be generated, still use a final field in combination with an all-arguments persistence constructor (preferred) or a <code>with…</code> method</em>&#8201;&#8212;&#8201;</p>
+<p><em>For identifiers to be generated, still use a final field in combination with an all-arguments persistence constructor (preferred) or a <code>with…</code> method</em>&#8201;&#8212;&#8201;This keeps the identifier immutable while still allowing Spring Data to set the generated value.</p>
 </li>
 <li>
 <p><em>Use Lombok to avoid boilerplate code</em>&#8201;&#8212;&#8201;As persistence operations usually require a constructor taking all arguments, their declaration becomes a tedious repetition of boilerplate parameter to field assignments that can best be avoided by using Lombok&#8217;s <code>@AllArgsConstructor</code>.</p>
@@ -931,7 +933,7 @@ The resolution algorithm works as follows:</p>
 <p>If there is a constructor that is annotated with <code>@PersistenceCreator</code>, it is used.</p>
 </li>
 <li>
-<p>If the type is a <a href="#mapping.kotlin">Kotlin data class</a> the primary constructor is used.</p>
+<p>If the type is a <a href="https://kotlinlang.org/docs/data-classes.html">Kotlin data class</a>, the primary constructor is used.</p>
 </li>
 <li>
 <p>If there is a single static factory method annotated with <code>@PersistenceCreator</code> then it is used.</p>
@@ -991,7 +993,7 @@ When Spring Data detects a constructor with parameter defaulting, then it leaves
 </td>
 <td class="content">
 Delegated properties are not supported with Spring Data. The mapping metadata filters delegated properties for Kotlin Data classes.
-In all other cases you can exclude synthetic fields for delegated properties by annotating the property with <a href="https://docs.spring.io/spring-data/commons/reference/4.2.0-SNAPSHOT/api/java/org/springframework/data/annotation/Transient.html"><code>@Transient</code></a>.
+In all other cases you can exclude synthetic fields for delegated properties by annotating the property with <a href="https://docs.spring.io/spring-data/commons/reference/4.3.0-SNAPSHOT/api/java/org/springframework/data/annotation/Transient.html"><code>@Transient</code></a>.
 </td>
 </tr>
 </table>
@@ -1168,7 +1170,7 @@ Nullable primitive value types or nullable value-in-value types are represented 
                           <ul class="versions">
   <li class="version">
     <a href="index.html">
-      4.2.0-SNAPSHOT
+      4.3.0-SNAPSHOT
     </a>
   </li>
 </ul>                        </div>
