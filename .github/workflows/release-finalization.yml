@@ -48,13 +48,29 @@ jobs:
           node .github/scripts/release-finalization.mjs prepare pom.xml "$VERSION"
           tag="v$VERSION"
           refs=$(git ls-remote origin refs/heads/main "refs/tags/$tag")
-          if [ "$refs" != "$(printf '%s\trefs/heads/main' "$GITHUB_SHA")" ]; then
-            echo "::error::main has moved or $tag already exists. Check the branch and tag before dispatching again."
+          IFS=$'\t' read -r main_sha main_ref <<< "$refs"
+          if [ "$main_ref" != refs/heads/main ] || [ "$refs" != "$main_sha"$'\t'"$main_ref" ]; then
+            echo "::error::Could not confirm main exists and $tag is absent."
             exit 1
           fi
-          node .github/scripts/release-finalization.mjs inspect pom.xml "Release $VERSION." >> "$GITHUB_OUTPUT"
+
+          subject="Release $VERSION."
+          node .github/scripts/release-finalization.mjs inspect pom.xml "$subject" >> "$GITHUB_OUTPUT"
           git diff --check
           git diff -- pom.xml
+          git add -- pom.xml
+
+          if [ "$main_sha" != "$GITHUB_SHA" ]; then
+            # A retry may find the exact release commit pushed by the interrupted job.
+            git fetch --no-tags --depth=2 origin "$main_sha"
+            if [ "$(git rev-list --parents -n 1 "$main_sha")" != "$main_sha $GITHUB_SHA" ] ||
+               [ "$(git show -s --format=%s "$main_sha")" != "$subject" ] ||
+               [ "$(git rev-parse "$main_sha^{tree}")" != "$(git write-tree)" ]; then
+              echo "::error::main moved to a commit that does not match this release plan."
+              exit 1
+            fi
+            echo "resume_sha=$main_sha" >> "$GITHUB_OUTPUT"
+          fi
 
       - name: Set up Java for release validation
         uses: actions/setup-java@v4
@@ -66,20 +82,30 @@ jobs:
       - name: Resolve release dependencies
         run: ./mvnw -B -ntp dependency:resolve
 
-      - name: Push release commit
+      - name: Push or resume release commit
         id: commit
         if: ${{ !inputs.dry_run }}
         env:
           VERSION: ${{ steps.plan.outputs.version }}
+          RESUME_SHA: ${{ steps.plan.outputs.resume_sha }}
           RELEASE_TOKEN: ${{ secrets.RELEASE_TOKEN }}
         run: |
-          : "${RELEASE_TOKEN:?RELEASE_TOKEN is required to push the release commit}"
-          git config user.name 'github-actions[bot]'
-          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
-          git add -- pom.xml
-          git commit -m "Release $VERSION."
-          git push "https://x-access-token:${RELEASE_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" HEAD:refs/heads/main
-          echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+          if [ -n "$RESUME_SHA" ]; then
+            main_ref=$(git ls-remote origin refs/heads/main)
+            if [ "$main_ref" != "$RESUME_SHA"$'\t'refs/heads/main ]; then
+              echo '::error::main moved after the existing release commit was verified.'
+              exit 1
+            fi
+            echo "Resuming release from $RESUME_SHA."
+            echo "sha=$RESUME_SHA" >> "$GITHUB_OUTPUT"
+          else
+            : "${RELEASE_TOKEN:?RELEASE_TOKEN is required to push the release commit}"
+            git config user.name 'github-actions[bot]'
+            git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+            git commit -m "Release $VERSION."
+            git push "https://x-access-token:${RELEASE_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" HEAD:refs/heads/main
+            echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+          fi
 
   deploy:
     name: Publish to Maven Central
