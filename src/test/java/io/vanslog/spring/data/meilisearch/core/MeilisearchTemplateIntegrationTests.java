@@ -29,6 +29,8 @@ import io.vanslog.spring.data.meilisearch.core.query.FacetQuery;
 import io.vanslog.spring.data.meilisearch.core.query.IndexQuery;
 import io.vanslog.spring.data.meilisearch.entities.ComicsMovie;
 import io.vanslog.spring.data.meilisearch.entities.Movie;
+import io.vanslog.spring.data.meilisearch.entities.ResponseMetadataMovie;
+import io.vanslog.spring.data.meilisearch.entities.ResponseMetadataAltMovie;
 import io.vanslog.spring.data.meilisearch.junit.jupiter.MeilisearchTest;
 import io.vanslog.spring.data.meilisearch.junit.jupiter.MeilisearchTestConfiguration;
 
@@ -42,6 +44,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.data.domain.Sort;
+import org.springframework.data.domain.PageRequest;
 import org.springframework.data.annotation.Id;
 import org.springframework.test.context.ContextConfiguration;
 
@@ -74,9 +77,12 @@ class MeilisearchTemplateIntegrationTests {
 	ComicsMovie comics1 = new ComicsMovie(1, "Wonder Woman", "A superhero comic", new String[] { "Comics", "Action" });
 	ComicsMovie comics2 = new ComicsMovie(2, "Batman", "A superhero comic", new String[] { "Comics", "Action" });
 
+	private static final String RESPONSE_METADATA_MAIN_INDEX_UID = "response-metadata-movies";
+	private static final String RESPONSE_METADATA_ALT_INDEX_UID = "response-metadata-alt-movies";
+
 	private static final List<String> LIFECYCLE_INDEX_UIDS = List.of("lifecycle-create-index", "lifecycle-get-list-index",
 			"lifecycle-update-index", "lifecycle-delete-index", "runtime-settings-index", "runtime-settings-reset-index",
-			"nested-movies", "listing-projection-movies");
+			"nested-movies", "listing-projection-movies", RESPONSE_METADATA_MAIN_INDEX_UID, RESPONSE_METADATA_ALT_INDEX_UID);
 
 	@BeforeEach
 	void setUp() throws MeilisearchException {
@@ -543,6 +549,123 @@ class MeilisearchTemplateIntegrationTests {
 		assertThat(movies).isEqualTo(List.of(movie2));
 	}
 
+	@Test // GH-285
+	void shouldExposeResponseMetadataForEmptyFacetedSearchPage() {
+		meilisearchTemplate.applySettings(ResponseMetadataMovie.class);
+		List<ResponseMetadataMovie> movies = List.of(new ResponseMetadataMovie("one", "Audit one", "alpha", 1),
+				new ResponseMetadataMovie("two", "Audit two", "alpha", 2),
+				new ResponseMetadataMovie("three", "Audit three", "beta", 3));
+		meilisearchTemplate.save(movies);
+
+		BasicQuery query = BasicQuery.builder().withQ("").withPageable(PageRequest.of(3, 1)).withFacets("category", "rank")
+				.build();
+		SearchHits<ResponseMetadataMovie> result = meilisearchTemplate.search(query, ResponseMetadataMovie.class);
+
+		assertThat(result.getSearchHits()).isEmpty();
+		assertThat(result.getTotalHits()).isEqualTo(3);
+		assertThat(result.getTotalHitsRelation()).isEqualTo(TotalHitsRelation.EQUAL_TO);
+		assertThat(result.hasResponseMetadata()).isTrue();
+
+		SearchResponseMetadata response = result.getResponseMetadata().get(0);
+		assertThat(response.getQueryIndex()).isZero();
+		assertThat(response.getFirstHitIndex()).isZero();
+		assertThat(response.getHitCount()).isZero();
+		assertThat(response.getProcessingTimeMs()).isNotNull().isGreaterThanOrEqualTo(0);
+		assertThat(response.getPage()).isEqualTo(4);
+		assertThat(response.getHitsPerPage()).isEqualTo(1);
+		assertThat(response.getTotalPages()).isEqualTo(3);
+		assertThat(response.getTotalHits()).isEqualTo(3L);
+		assertThat(response.getEstimatedTotalHits()).isNull();
+		assertThat(response.getTotalHitsRelation()).isEqualTo(SearchResponseTotalHitsRelation.EQUAL_TO);
+		assertThat(response.getFacetDistribution()).containsOnlyKeys("category", "rank");
+		assertThat(response.getFacetDistribution()).containsEntry("category", Map.of("alpha", 2, "beta", 1));
+		assertThat(response.getFacetDistribution()).containsEntry("rank", Map.of("1", 1, "2", 1, "3", 1));
+		assertThat(response.getFacetStats()).containsOnlyKeys("rank");
+		assertThat(response.getFacetStats()).containsEntry("rank", Map.of("min", 1.0, "max", 3.0));
+	}
+
+	@Test // GH-286
+	void shouldExposeHitMetadataAcrossTemplateSearchMappings() {
+		meilisearchTemplate.save(movie2);
+		meilisearchTemplate.save(comics1);
+
+		BasicQuery query = BasicQuery.builder() //
+				.withQ("Wonder") //
+				.withAttributesToHighlight("title") //
+				.withHighlightPreTag("<em>") //
+				.withHighlightPostTag("</em>") //
+				.withShowMatchesPosition(true) //
+				.withShowRankingScore(true) //
+				.withShowRankingScoreDetails(true) //
+				.build();
+
+		SearchHits<Movie> singleSearch = meilisearchTemplate.search(query, Movie.class);
+		assertThat(singleSearch.getSearchHits()).hasSize(1);
+		assertHitMetadata(singleSearch.getSearchHit(0));
+
+		SearchHits<Movie> multiSearch = meilisearchTemplate.multiSearch(List.of(query, query), Movie.class);
+		assertThat(multiSearch.getSearchHits()).hasSize(2);
+		multiSearch.getSearchHits().forEach(this::assertHitMetadata);
+
+		List<BaseQuery> federatedQueries = List.of(
+				IndexQuery.builder().withQ("Wonder").withIndexUid("movies").withAttributesToHighlight("title")
+						.withHighlightPreTag("<em>").withHighlightPostTag("</em>").withShowMatchesPosition(true)
+						.withShowRankingScore(true).withShowRankingScoreDetails(true).build(),
+				IndexQuery.builder().withQ("Wonder").withIndexUid("comics").withAttributesToHighlight("title")
+						.withHighlightPreTag("<em>").withHighlightPostTag("</em>").withShowMatchesPosition(true)
+						.withShowRankingScore(true).withShowRankingScoreDetails(true).build());
+		MultiSearchFederation federation = new MultiSearchFederation();
+		federation.setLimit(10);
+		federation.setOffset(0);
+
+		SearchHits<Movie> federatedSearch = meilisearchTemplate.multiSearch(federatedQueries, federation, Movie.class);
+		assertThat(federatedSearch.getSearchHits()).hasSize(2);
+		federatedSearch.getSearchHits().forEach(hit -> {
+			assertHitMetadata(hit);
+			assertThat(hit.getFederation()).isNotNull();
+		});
+	}
+
+	@Test // GH-284
+	void shouldExposeMetadataForEachNonFederatedMultiSearchResponse() {
+		meilisearchTemplate.applySettings(ResponseMetadataMovie.class);
+		meilisearchTemplate.save(List.of(new ResponseMetadataMovie("one", "Audit one", "alpha", 1),
+				new ResponseMetadataMovie("two", "Audit two", "alpha", 2),
+				new ResponseMetadataMovie("three", "Audit three", "beta", 3)));
+
+		List<BaseQuery> queries = List.of(IndexQuery.builder().withQ("Audit").withPageable(PageRequest.of(0, 1)).build(),
+				IndexQuery.builder().withQ("Audit").withPageable(PageRequest.of(1, 1)).build(),
+				IndexQuery.builder().withQ("Audit").withPageable(PageRequest.of(3, 1)).build());
+
+		SearchHits<ResponseMetadataMovie> result = meilisearchTemplate.multiSearch(queries, ResponseMetadataMovie.class);
+
+		assertThat(result.getSearchHits()).hasSize(2);
+		assertThat(result.getTotalHits()).isEqualTo(2);
+		assertThat(result.getTotalHitsRelation()).isEqualTo(TotalHitsRelation.OFF);
+		assertThat(result.hasResponseMetadata()).isTrue();
+		assertThat(result.getResponseMetadata()).hasSize(3);
+
+		assertThat(result.getResponseMetadata()).extracting(SearchResponseMetadata::getQueryIndex).containsExactly(0, 1, 2);
+		assertThat(result.getResponseMetadata()).extracting(SearchResponseMetadata::getFirstHitIndex).containsExactly(0, 1,
+				2);
+		assertThat(result.getResponseMetadata()).extracting(SearchResponseMetadata::getHitCount).containsExactly(1, 1, 0);
+		assertThat(result.getResponseMetadata()).extracting(SearchResponseMetadata::getPage).containsExactly(1, 2, 4);
+		assertThat(result.getResponseMetadata()).extracting(SearchResponseMetadata::getHitsPerPage).containsExactly(1, 1,
+				1);
+		assertThat(result.getResponseMetadata()).extracting(SearchResponseMetadata::getTotalPages).containsExactly(3, 3, 3);
+		assertThat(result.getResponseMetadata()).extracting(SearchResponseMetadata::getTotalHits).containsExactly(3L, 3L,
+				3L);
+		assertThat(result.getResponseMetadata()).extracting(SearchResponseMetadata::getEstimatedTotalHits)
+				.containsOnlyNulls();
+		assertThat(result.getResponseMetadata()).extracting(SearchResponseMetadata::getTotalHitsRelation).containsExactly(
+				SearchResponseTotalHitsRelation.EQUAL_TO, SearchResponseTotalHitsRelation.EQUAL_TO,
+				SearchResponseTotalHitsRelation.EQUAL_TO);
+		assertThat(result.getResponseMetadata()).extracting(SearchResponseMetadata::getQuery).containsExactly("Audit",
+				"Audit", "Audit");
+		assertThat(result.getResponseMetadata()).extracting(SearchResponseMetadata::getIndexUid)
+				.containsExactly("response-metadata-movies", "response-metadata-movies", "response-metadata-movies");
+	}
+
 	@Test
 	void shouldSearchWithIndexQuery() {
 		meilisearchTemplate.save(List.of(movie1, movie2, movie3));
@@ -670,6 +793,79 @@ class MeilisearchTemplateIntegrationTests {
 
 	}
 
+	@Test // GH-283
+	void shouldPreserveFederatedFacetMetadataWithHitsAndWithoutHits() {
+		meilisearchTemplate.applySettings(ResponseMetadataMovie.class);
+		meilisearchTemplate.applySettings(ResponseMetadataAltMovie.class);
+		meilisearchTemplate.save(List.of(new ResponseMetadataMovie("one", "Audit one", "alpha", 1),
+				new ResponseMetadataMovie("two", "Audit two", "alpha", 2),
+				new ResponseMetadataMovie("three", "Audit three", "beta", 3)));
+		meilisearchTemplate.save(List.of(new ResponseMetadataAltMovie("four", "Audit four", "gamma", 4),
+				new ResponseMetadataAltMovie("five", "Audit five", "delta", 5)));
+
+		Map<String, String[]> facetsByIndex = Map.of(RESPONSE_METADATA_MAIN_INDEX_UID, new String[] { "category", "rank" },
+				RESPONSE_METADATA_ALT_INDEX_UID, new String[] { "category", "rank" });
+		MultiSearchFederation federation = new MultiSearchFederation();
+		federation.setOffset(0);
+		federation.setLimit(10);
+		MergeFacets mergeFacets = new MergeFacets();
+		mergeFacets.setMaxValuesPerFacet(10);
+		federation.setMergeFacets(mergeFacets);
+		federation.setFacetsByIndex(facetsByIndex);
+
+		List<BaseQuery> queries = List.of(
+				IndexQuery.builder().withQ("Audit").withIndexUid(RESPONSE_METADATA_MAIN_INDEX_UID).build(),
+				IndexQuery.builder().withQ("Audit").withIndexUid(RESPONSE_METADATA_ALT_INDEX_UID).build());
+		SearchHits<ResponseMetadataMovie> result = meilisearchTemplate.multiSearch(queries, federation,
+				ResponseMetadataMovie.class);
+
+		assertThat(result.getSearchHits()).hasSize(5);
+		assertThat(result.getTotalHits()).isEqualTo(5);
+		assertThat(result.getTotalHitsRelation()).isEqualTo(TotalHitsRelation.OFF);
+		assertThat(result.getSearchHits()).allSatisfy(hit -> assertThat(hit.getFederation()).isNotNull());
+		assertThat(result.getSearchHits()).extracting(hit -> hit.getFederation().getIndexUid()).containsExactlyInAnyOrder(
+				RESPONSE_METADATA_MAIN_INDEX_UID, RESPONSE_METADATA_MAIN_INDEX_UID, RESPONSE_METADATA_MAIN_INDEX_UID,
+				RESPONSE_METADATA_ALT_INDEX_UID, RESPONSE_METADATA_ALT_INDEX_UID);
+		assertThat(result.hasResponseMetadata()).isTrue();
+
+		SearchResponseMetadata response = result.getResponseMetadata().get(0);
+		assertThat(response.getQueryIndex()).isZero();
+		assertThat(response.getFirstHitIndex()).isZero();
+		assertThat(response.getHitCount()).isEqualTo(5);
+		assertThat(response.getTotalHits()).isNull();
+		assertThat(response.getFacetDistribution()).containsOnlyKeys("category", "rank");
+		assertThat(response.getFacetDistribution()).containsEntry("category",
+				Map.of("alpha", 2, "beta", 1, "delta", 1, "gamma", 1));
+		assertThat(response.getFacetDistribution()).containsEntry("rank", Map.of("1", 1, "2", 1, "3", 1, "4", 1, "5", 1));
+		assertThat(response.getFacetStats()).containsOnlyKeys("rank");
+		assertThat(response.getFacetStats()).containsEntry("rank", Map.of("min", 1.0, "max", 5.0));
+		federation.setMergeFacets(null);
+		SearchResponseMetadata perIndexResponse = meilisearchTemplate
+				.multiSearch(queries, federation, ResponseMetadataMovie.class).getResponseMetadata().get(0);
+		assertThat(perIndexResponse.getFacetsByIndex()).containsOnlyKeys(RESPONSE_METADATA_MAIN_INDEX_UID,
+				RESPONSE_METADATA_ALT_INDEX_UID);
+		assertPerIndexFacetMetadata(perIndexResponse, RESPONSE_METADATA_MAIN_INDEX_UID, Map.of("alpha", 2, "beta", 1), 1,
+				3);
+		assertPerIndexFacetMetadata(perIndexResponse, RESPONSE_METADATA_ALT_INDEX_UID, Map.of("gamma", 1, "delta", 1), 4,
+				5);
+
+		federation.setOffset(5);
+		SearchHits<ResponseMetadataMovie> emptyResult = meilisearchTemplate.multiSearch(queries, federation,
+				ResponseMetadataMovie.class);
+
+		assertThat(emptyResult.getSearchHits()).isEmpty();
+		assertThat(emptyResult.getTotalHits()).isZero();
+		assertThat(emptyResult.getTotalHitsRelation()).isEqualTo(TotalHitsRelation.OFF);
+		assertThat(emptyResult.hasResponseMetadata()).isTrue();
+		assertThat(emptyResult.getResponseMetadata()).singleElement().satisfies(emptyResponse -> {
+			assertThat(emptyResponse.getHitCount()).isZero();
+			assertThat(emptyResponse.getFacetsByIndex()).containsOnlyKeys(RESPONSE_METADATA_MAIN_INDEX_UID,
+					RESPONSE_METADATA_ALT_INDEX_UID);
+			assertPerIndexFacetMetadata(emptyResponse, RESPONSE_METADATA_MAIN_INDEX_UID, Map.of("alpha", 2, "beta", 1), 1, 3);
+			assertPerIndexFacetMetadata(emptyResponse, RESPONSE_METADATA_ALT_INDEX_UID, Map.of("gamma", 1, "delta", 1), 4, 5);
+		});
+	}
+
 	@Test
 	void shouldSaveEntityWithAnnotatedIdField() {
 
@@ -695,6 +891,20 @@ class MeilisearchTemplateIntegrationTests {
 		assertThat(saved.getDetails().getDirector()).isEqualTo("Director");
 		assertThat(saved.getDetails().getYear()).isEqualTo(2026);
 		assertThat(searchHits.getSearchHit(0).getContent().getDetails().getDirector()).isEqualTo("Director");
+	}
+
+	private void assertPerIndexFacetMetadata(SearchResponseMetadata response, String indexUid,
+			Map<String, Integer> expectedCategories, int minimumRank, int maximumRank) {
+		Map<?, ?> facets = (Map<?, ?>) response.getFacetsByIndex().get(indexUid);
+		Map<?, ?> distribution = (Map<?, ?>) facets.get("distribution");
+		Map<?, ?> categories = (Map<?, ?>) distribution.get("category");
+		assertThat(categories.keySet()).isEqualTo(expectedCategories.keySet());
+		expectedCategories.forEach((category, count) -> assertThat(((Number) categories.get(category)).doubleValue())
+				.isEqualTo(count.doubleValue()));
+		Map<?, ?> stats = (Map<?, ?>) facets.get("stats");
+		Map<?, ?> rank = (Map<?, ?>) stats.get("rank");
+		assertThat(((Number) rank.get("min")).doubleValue()).isEqualTo(minimumRank);
+		assertThat(((Number) rank.get("max")).doubleValue()).isEqualTo(maximumRank);
 	}
 
 	@Document(indexUid = "listing-projection-movies")
@@ -763,6 +973,18 @@ class MeilisearchTemplateIntegrationTests {
 		public int getYear() {
 			return year;
 		}
+	}
+
+	private void assertHitMetadata(SearchHit<Movie> hit) {
+		assertThat(hit.getContent().getTitle()).isEqualTo("Wonder Woman");
+		assertThat(hit.getFormattedFields()).containsEntry("title", "<em>Wonder</em> Woman");
+		List<?> positions = (List<?>) hit.getMatchesPosition().get("title");
+		assertThat(positions).hasSize(1);
+		Map<?, ?> position = (Map<?, ?>) positions.get(0);
+		assertThat(((Number) position.get("start")).doubleValue()).isZero();
+		assertThat(((Number) position.get("length")).doubleValue()).isEqualTo(6);
+		assertThat(hit.getRankingScore()).isNotNull();
+		assertThat(hit.getRankingScoreDetails()).isNotNull();
 	}
 
 	private void deleteLifecycleIndexes() throws MeilisearchException {
