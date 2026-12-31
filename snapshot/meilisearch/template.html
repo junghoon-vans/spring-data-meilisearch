@@ -601,8 +601,47 @@ SearchHits&lt;Movie&gt; combined = operations.multiSearch(queries, Movie.class);
 </div>
 </div>
 <div class="paragraph">
-<p>Non-federated multi-search flattens per-query hits into one <code>SearchHits</code> list in query order; it does not return a
-separate <code>SearchHits</code> object for each query or an aggregate total.</p>
+<p>Non-federated multi-search flattens per-query hits into one <code>SearchHits</code> list. It does not return a separate
+<code>SearchHits</code> object for each query or an aggregate total.</p>
+</div>
+<div class="paragraph">
+<p><code>combined.getResponseMetadata()</code> contains one <code>SearchResponseMetadata</code> entry per decoded response, including responses
+with no hits. With the default decoder, entries follow request order. If a custom <code>JsonHandler</code> reorders or drops
+responses, the query index refers to the decoded order, not the original request position.</p>
+</div>
+<div class="paragraph">
+<p>Each entry describes its hit span in the flattened list. The default Gson handler also supplies wire totals and
+pagination fields. Exact <code>totalHits</code> and <code>estimatedTotalHits</code> remain separate.
+With another handler, wire-only fields such as the exact total and page number stay unset unless the handler is
+explicitly declared order-preserving. The configured handler still decodes the SDK&#8217;s original
+<code>Results&lt;MultiSearchResult&gt;</code> type; capturing wire metadata does not replace the decoded hit objects.</p>
+</div>
+<div class="paragraph">
+<p>If a handler preserves result order and count, supply it using <code>MeilisearchJsonHandler.preservingMultiSearchOrder(&#8230;&#8203;)</code>.
+For example, pass <code>MeilisearchJsonHandler.preservingMultiSearchOrder(new JacksonJsonHandler())</code> as the client&#8217;s
+JSON handler when using the SDK&#8217;s default Jackson configuration. Do not use this adapter if a custom mapper can
+reorder, remove, or duplicate responses.</p>
+</div>
+<div class="paragraph">
+<p>For example, when two queries search the same index on different pages, each response can report the same exact total
+even though their returned hits are flattened together:</p>
+</div>
+<div class="listingblock">
+<div class="content">
+<pre class="highlightjs highlight"><code class="language-java hljs" data-lang="java">List&lt;IndexQuery&gt; pageQueries = List.of(
+        IndexQuery.builder().withQ("Wonder Woman").withPageable(PageRequest.of(0, 1)).build(),
+        IndexQuery.builder().withQ("Wonder Woman").withPageable(PageRequest.of(1, 1)).build());
+
+SearchHits&lt;Movie&gt; pages = operations.multiSearch(pageQueries, Movie.class);
+for (SearchResponseMetadata response : pages.getResponseMetadata()) {
+    System.out.println(response.getPage() + ": " + response.getTotalHits());
+}</code></pre>
+</div>
+</div>
+<div class="paragraph">
+<p><code>pages.getTotalHits()</code> continues to report only the number of loaded flattened hits and its relation remains <code>OFF</code>.
+Do not sum per-query totals to invent a distinct aggregate: queries may overlap, and an empty-page response still has its
+own metadata entry.</p>
 </div>
 <div class="paragraph">
 <p>Non-federated multi-search supports each query&#8217;s <code>Pageable</code>. Federated multi-search instead takes the SDK&#8217;s
@@ -685,6 +724,12 @@ query, optional facet statistics/distribution, and optional federation metadata.
 when the hit list is empty. It exposes the response&#8217;s processing time, query, pagination fields, and facet
 distribution/statistics independently of the returned hits. <code>SearchHits#hasResponseMetadata()</code> distinguishes captured
 metadata from an operation that did not capture it.</p>
+</div>
+<div class="paragraph">
+<p>Hit-level response metadata is available through <code>getFormattedFields()</code>, <code>getMatchesPosition()</code>, <code>getRankingScore()</code>, and
+<code>getRankingScoreDetails()</code>. These values are separate from mapped content: formatted fields are presentation values,
+while <code>getContent()</code> retains the original mapped document. Each accessor returns <code>null</code> when that value was not
+requested or returned by Meilisearch.</p>
 </div>
 <div class="paragraph">
 <p><code>SearchHits#getTotalHitsRelation()</code> identifies whether <code>getTotalHits()</code> contains an exact total reported by the search
