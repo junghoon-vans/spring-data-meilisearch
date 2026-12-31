@@ -93,7 +93,7 @@ class MeilisearchClientMultiSearchMetadataTests {
 
 	@Test // GH-284
 	void shouldPreserveExactAndEstimatedMetadataWithConfiguredJsonHandler() throws IOException, MeilisearchException {
-		assertMetadata(new JacksonJsonHandler());
+		assertMetadata(MeilisearchJsonHandler.preservingMultiSearchOrder(new JacksonJsonHandler()));
 	}
 
 	@Test // GH-284
@@ -110,8 +110,8 @@ class MeilisearchClientMultiSearchMetadataTests {
 				return result;
 			}
 		});
-		JsonHandler handler = new JacksonJsonHandler(
-				new ObjectMapper().disable(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES).registerModule(module));
+		JsonHandler handler = MeilisearchJsonHandler.preservingMultiSearchOrder(new JacksonJsonHandler(
+				new ObjectMapper().disable(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES).registerModule(module)));
 		HttpServer server = serverRespondingWith("""
 				{"results":[{"hits":[{"id":"one","title":"wire title"}],
 				"query":"wire","indexUid":"movies","totalHits":7,"page":2,"hitsPerPage":1,"totalPages":7}]}
@@ -143,51 +143,33 @@ class MeilisearchClientMultiSearchMetadataTests {
 	}
 
 	@Test // GH-284
-	void shouldPairMetadataWithHitsAfterConfiguredDecoderReordersResults() throws Exception {
-		SearchHits<MetadataMovie> hits = decodeRearrangedResults(results -> results.add(results.remove(0)));
+	void shouldPreserveConfiguredDecoderOrderWithoutGuessingWirePages() throws Exception {
+		JsonHandler handler = rearrangingJacksonHandler(results -> results.add(results.remove(0)));
+		SearchHits<MetadataMovie> hits = decodeTwoResults(handler, "second");
 
 		assertThat(hits.getSearchHit(0).getContent().id()).isEqualTo("two");
 		assertThat(hits.getSearchHit(1).getContent().id()).isEqualTo("one");
-		assertThat(hits.getResponseMetadata()).extracting(SearchResponseMetadata::getPage).containsExactly(4, 2);
-		assertThat(hits.getResponseMetadata()).extracting(SearchResponseMetadata::getTotalHits).containsExactly(11L, 7L);
+		assertThat(hits.getResponseMetadata()).extracting(SearchResponseMetadata::getPage).containsOnlyNulls();
+		assertThat(hits.getResponseMetadata()).extracting(SearchResponseMetadata::getTotalHits).containsOnlyNulls();
 	}
 
 	@Test // GH-284
-	void shouldKeepRemainingResultWhenConfiguredDecoderDropsAnEntry() throws Exception {
-		SearchHits<MetadataMovie> hits = decodeRearrangedResults(results -> results.remove(0));
+	void shouldNotAttachADroppedPagesMetadataToTransformedHits() throws Exception {
+		JsonHandler handler = rearrangingJacksonHandler(results -> {
+			results.remove(0);
+			((ArrayNode) results.get(0).get("hits")).remove(1);
+		});
+		SearchHits<MetadataMovie> hits = decodeResults(handler, "first", """
+				{"results":[
+				  {"hits":[{"id":"one"}],"query":"same","indexUid":"first","totalHits":7,"page":2,"hitsPerPage":1},
+				  {"hits":[{"id":"one"},{"id":"two"}],"query":"same","indexUid":"first","totalHits":11,"page":4,"hitsPerPage":2}
+				]}
+				""");
 
 		assertThat(hits.getSearchHits()).hasSize(1);
-		assertThat(hits.getSearchHit(0).getContent().id()).isEqualTo("two");
-		assertThat(hits.getResponseMetadata()).extracting(SearchResponseMetadata::getPage).containsExactly(4);
-		assertThat(hits.getResponseMetadata()).extracting(SearchResponseMetadata::getTotalHits).containsExactly(11L);
-	}
-
-	@Test // GH-284
-	void shouldPairRepeatedQueriesByTheirHitsWhenTheCustomDecoderReordersResults() throws Exception {
-		SearchHits<MetadataMovie> hits = decodeRearrangedResults(results -> results.add(results.remove(0)), "first");
-
-		assertThat(hits.getSearchHit(0).getContent().id()).isEqualTo("two");
-		assertThat(hits.getSearchHit(1).getContent().id()).isEqualTo("one");
-		assertThat(hits.getResponseMetadata()).extracting(SearchResponseMetadata::getPage).containsExactly(4, 2);
-		assertThat(hits.getResponseMetadata()).extracting(SearchResponseMetadata::getTotalHits).containsExactly(11L, 7L);
-	}
-
-	@Test // GH-284
-	void shouldNotAttachAmbiguousPaginationToIndistinguishableResults() throws Exception {
-		SearchHits<MetadataMovie> hits = decodeRearrangedResults(results -> results.add(results.remove(0)), "first", "one",
-				"first");
-
-		assertThat(hits.getSearchHits()).hasSize(2);
+		assertThat(hits.getSearchHit(0).getContent().id()).isEqualTo("one");
 		assertThat(hits.getResponseMetadata()).extracting(SearchResponseMetadata::getPage).containsOnlyNulls();
-	}
-
-	@Test // GH-284
-	void shouldKeepPaginationForRepeatedQueriesWithTheStockJacksonDecoder() throws Exception {
-		SearchHits<MetadataMovie> hits = decodeTwoResults(new JacksonJsonHandler(), "first");
-
-		assertThat(hits.getResponseMetadata()).extracting(SearchResponseMetadata::getPage).containsExactly(2, 4);
-		assertThat(hits.getResponseMetadata()).extracting(SearchResponseMetadata::getTotalHits).containsExactly(7L, 11L);
-		assertThat(hits.getResponseMetadata()).extracting(SearchResponseMetadata::getTotalPages).containsExactly(7, 11);
+		assertThat(hits.getResponseMetadata()).extracting(SearchResponseMetadata::getHitsPerPage).containsOnlyNulls();
 	}
 
 	@Test // GH-284
@@ -234,20 +216,6 @@ class MeilisearchClientMultiSearchMetadataTests {
 				  {"hits":[],"query":"same","indexUid":"first","processingTimeMs":%d,"totalHits":1,"page":4,"totalPages":1}
 				]}
 				""".formatted(firstTime, secondTime);
-	}
-
-	private static SearchHits<MetadataMovie> decodeRearrangedResults(Consumer<ArrayNode> rearrange) throws Exception {
-		return decodeRearrangedResults(rearrange, "second");
-	}
-
-	private static SearchHits<MetadataMovie> decodeRearrangedResults(Consumer<ArrayNode> rearrange, String secondIndex)
-			throws Exception {
-		return decodeRearrangedResults(rearrange, secondIndex, "two", "second");
-	}
-
-	private static SearchHits<MetadataMovie> decodeRearrangedResults(Consumer<ArrayNode> rearrange, String secondIndex,
-			String secondId, String secondTitle) throws Exception {
-		return decodeTwoResults(rearrangingJacksonHandler(rearrange), secondIndex, secondId, secondTitle);
 	}
 
 	private static JsonHandler rearrangingJacksonHandler(Consumer<ArrayNode> rearrange) {
