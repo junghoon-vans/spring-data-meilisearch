@@ -124,8 +124,42 @@ List<IndexQuery> queries = List.of(
 SearchHits<Movie> combined = operations.multiSearch(queries, Movie.class);
 ----
 
-Non-federated multi-search flattens per-query hits into one `SearchHits` list in query order; it does not return a
-separate `SearchHits` object for each query or an aggregate total.
+Non-federated multi-search flattens per-query hits into one `SearchHits` list. It does not return a separate
+`SearchHits` object for each query or an aggregate total.
+
+`combined.getResponseMetadata()` contains one `SearchResponseMetadata` entry per decoded response, including responses
+with no hits. With the default decoder, entries follow request order. If a custom `JsonHandler` reorders or drops
+responses, the query index refers to the decoded order, not the original request position.
+
+Each entry describes its hit span in the flattened list. The default Gson handler also supplies wire totals and
+pagination fields. Exact `totalHits` and `estimatedTotalHits` remain separate.
+With another handler, wire-only fields such as the exact total and page number stay unset unless the handler is
+explicitly declared order-preserving. The configured handler still decodes the SDK's original
+`Results<MultiSearchResult>` type; capturing wire metadata does not replace the decoded hit objects.
+
+If a handler preserves result order and count, supply it using `MeilisearchJsonHandler.preservingMultiSearchOrder(...)`.
+For example, pass `MeilisearchJsonHandler.preservingMultiSearchOrder(new JacksonJsonHandler())` as the client's
+JSON handler when using the SDK's default Jackson configuration. Do not use this adapter if a custom mapper can
+reorder, remove, or duplicate responses.
+
+For example, when two queries search the same index on different pages, each response can report the same exact total
+even though their returned hits are flattened together:
+
+[source,java]
+----
+List<IndexQuery> pageQueries = List.of(
+        IndexQuery.builder().withQ("Wonder Woman").withPageable(PageRequest.of(0, 1)).build(),
+        IndexQuery.builder().withQ("Wonder Woman").withPageable(PageRequest.of(1, 1)).build());
+
+SearchHits<Movie> pages = operations.multiSearch(pageQueries, Movie.class);
+for (SearchResponseMetadata response : pages.getResponseMetadata()) {
+    System.out.println(response.getPage() + ": " + response.getTotalHits());
+}
+----
+
+`pages.getTotalHits()` continues to report only the number of loaded flattened hits and its relation remains `OFF`.
+Do not sum per-query totals to invent a distinct aggregate: queries may overlap, and an empty-page response still has its
+own metadata entry.
 
 Non-federated multi-search supports each query's `Pageable`. Federated multi-search instead takes the SDK's
 `MultiSearchFederation` options for the combined result window. Per-query `Pageable` settings are not sent in

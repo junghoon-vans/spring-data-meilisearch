@@ -15,6 +15,8 @@
  */
 package io.vanslog.spring.data.meilisearch.client;
 
+import io.vanslog.spring.data.meilisearch.client.msc.MeilisearchJsonHandler;
+
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -45,7 +47,8 @@ public class MeilisearchClient extends Client {
 	}
 
 	public MeilisearchClient(ClientConfiguration clientConfiguration, JsonHandler jsonHandler) {
-		this(new Config(clientConfiguration.getHostUrl(), clientConfiguration.getApiKey(), jsonHandler,
+		this(new Config(clientConfiguration.getHostUrl(), clientConfiguration.getApiKey(),
+				jsonHandler instanceof MeilisearchJsonHandler ? jsonHandler : new MeilisearchJsonHandler(jsonHandler),
 				clientConfiguration.getClientAgents()), clientConfiguration, jsonHandler);
 	}
 

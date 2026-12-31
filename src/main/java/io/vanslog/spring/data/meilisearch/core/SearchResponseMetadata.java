@@ -47,7 +47,7 @@ public final class SearchResponseMetadata {
 	 * Creates a response snapshot without inferring absent wire fields. Nested facet maps and lists are copied into
 	 * unmodifiable structures.
 	 *
-	 * @param queryIndex zero-based response position in the request
+	 * @param queryIndex zero-based position in the decoded responses (request order with the default decoder)
 	 * @param firstHitIndex zero-based start of this response's hits in the flattened result, including empty spans
 	 * @param hitCount number of loaded hits associated with this response
 	 * @param processingTimeMs captured processing time in milliseconds, or {@literal null}

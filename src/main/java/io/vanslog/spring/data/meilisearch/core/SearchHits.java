@@ -48,8 +48,8 @@ public interface SearchHits<T> extends Streamable<SearchHit<T>> {
 	List<SearchHit<T>> getSearchHits();
 
 	/**
-	 * @return response-level metadata captured for each search response, in request order; empty when none were captured
-	 *         or the request returned no response entries
+	 * @return response-level metadata captured for each decoded search response, in decoded order; empty when none were
+	 *         captured or the request returned no response entries
 	 */
 	default List<SearchResponseMetadata> getResponseMetadata() {
 		return List.of();
