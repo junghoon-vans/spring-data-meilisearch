@@ -56,6 +56,16 @@ jobs:
           git diff --check
           git diff -- pom.xml
 
+      - name: Set up Java for release validation
+        uses: actions/setup-java@v4
+        with:
+          java-version: 17
+          distribution: temurin
+          cache: maven
+
+      - name: Resolve release dependencies
+        run: ./mvnw -B -ntp dependency:resolve
+
       - name: Push release commit
         id: commit
         if: ${{ !inputs.dry_run }}

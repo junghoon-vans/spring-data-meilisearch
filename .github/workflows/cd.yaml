@@ -42,7 +42,6 @@ jobs:
             subject="$(git log -1 --format=%s)"
             node .github/scripts/release-finalization.mjs inspect pom.xml "$subject" >> "$GITHUB_OUTPUT"
             grep -qx 'release=true' "$GITHUB_OUTPUT"
-            echo 'deploy=true' >> "$GITHUB_OUTPUT"
           else
             node --input-type=module <<'NODE' >> "$GITHUB_OUTPUT"
           import { readFileSync } from 'node:fs';
@@ -52,8 +51,39 @@ jobs:
           NODE
           fi
 
+      - name: Check whether Central already published this release
+        id: central
+        if: inputs.release_sha != ''
+        env:
+          RELEASE_SHA: ${{ inputs.release_sha }}
+          VERSION: ${{ steps.mode.outputs.version }}
+        run: |
+          set -o pipefail
+          jar=$(mktemp)
+          trap 'rm -f "$jar"' EXIT
+          base=https://repo.maven.apache.org/maven2/io/vanslog/spring-data-meilisearch
+          status=$(curl --silent --show-error --retry 3 --max-time 30 --output "$jar" \
+            --write-out '%{http_code}' "$base/$VERSION/spring-data-meilisearch-$VERSION.jar")
+          case "$status" in
+            200)
+              if ! unzip -p "$jar" META-INF/MANIFEST.MF | tr -d '\r' |
+                grep -Fx "Release-Commit: $RELEASE_SHA" > /dev/null; then
+                echo "::error::Central already contains $VERSION, but its JAR is not marked as built from $RELEASE_SHA."
+                exit 1
+              fi
+              echo "Central already published $VERSION from $RELEASE_SHA; skipping upload."
+              ;;
+            404)
+              echo 'deploy=true' >> "$GITHUB_OUTPUT"
+              ;;
+            *)
+              echo "::error::Central returned HTTP $status while checking $VERSION. Retry this job after Central recovers."
+              exit 1
+              ;;
+          esac
+
       - name: Set up Central Publishing credentials
-        if: steps.mode.outputs.deploy == 'true'
+        if: steps.mode.outputs.deploy == 'true' || steps.central.outputs.deploy == 'true'
         uses: actions/setup-java@v4
         with:
           java-version: 17
@@ -66,9 +96,15 @@ jobs:
           gpg-passphrase: GPG_PASSPHRASE
 
       - name: Deploy to Central Publishing
-        if: steps.mode.outputs.deploy == 'true'
-        run: ./mvnw deploy -DskipTests -P central
+        if: steps.mode.outputs.deploy == 'true' || steps.central.outputs.deploy == 'true'
+        run: |
+          args=(deploy -DskipTests -P central)
+          if [ -n "$RELEASE_SHA" ]; then
+            args+=("-Drelease.commit=$RELEASE_SHA")
+          fi
+          ./mvnw "${args[@]}"
         env:
+          RELEASE_SHA: ${{ inputs.release_sha }}
           CENTRAL_USERNAME: ${{ secrets.CENTRAL_USERNAME }}
           CENTRAL_TOKEN: ${{ secrets.CENTRAL_TOKEN }}
           GPG_PASSPHRASE: ${{ secrets.GPG_PASSPHRASE }}
