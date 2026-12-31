@@ -189,6 +189,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           ref: ${{ env.RELEASE_SHA }}
+          fetch-depth: 0
           persist-credentials: false
 
       - name: Push next snapshot commit
@@ -199,24 +200,30 @@ jobs:
           node .github/scripts/release-finalization.mjs rewrite pom.xml
           git add -- pom.xml
 
-          subject='Prepare next development iteration.'
-          main_ref=$(git ls-remote --exit-code origin refs/heads/main)
-          main_sha=${main_ref%%$'\t'*}
+          git fetch --no-tags origin refs/heads/main
+          main_sha=$(git rev-parse FETCH_HEAD)
           if [ "$main_sha" != "$RELEASE_SHA" ]; then
-            git fetch --no-tags --depth=2 origin "$main_sha"
-            if [ "$(git rev-list --parents -n 1 "$main_sha")" = "$main_sha $RELEASE_SHA" ] &&
-               [ "$(git show -s --format=%s "$main_sha")" = "$subject" ] &&
-               [ "$(git rev-parse "$main_sha^{tree}")" = "$(git write-tree)" ]; then
-              echo "Next snapshot was already pushed as $main_sha."
+            if ! git merge-base --is-ancestor "$RELEASE_SHA" "$main_sha"; then
+              echo "::error::main no longer contains the released commit $RELEASE_SHA."
+              exit 1
+            fi
+
+            if [ "$(git rev-parse "$main_sha:pom.xml")" = "$(git rev-parse :pom.xml)" ]; then
+              echo "main already has the planned next snapshot POM at $main_sha."
               exit 0
             fi
 
-            echo "::error::main moved after $RELEASE_SHA and does not match the planned snapshot."
-            exit 1
+            if ! git diff --quiet "$RELEASE_SHA" "$main_sha" -- pom.xml; then
+              echo "::error::pom.xml changed on main after $RELEASE_SHA. Reconcile the next snapshot manually."
+              exit 1
+            fi
+
+            # Retain the staged version bump without replacing changes that landed during publication.
+            git switch --detach "$main_sha"
           fi
 
           : "${RELEASE_TOKEN:?RELEASE_TOKEN is required to push the next snapshot commit}"
           git config user.name 'github-actions[bot]'
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
-          git commit -m "$subject"
+          git commit -m 'Prepare next development iteration.'
           git push "https://x-access-token:${RELEASE_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" HEAD:refs/heads/main
