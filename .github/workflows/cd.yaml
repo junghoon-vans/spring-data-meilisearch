@@ -57,30 +57,7 @@ jobs:
         env:
           RELEASE_SHA: ${{ inputs.release_sha }}
           VERSION: ${{ steps.mode.outputs.version }}
-        run: |
-          set -o pipefail
-          jar=$(mktemp)
-          trap 'rm -f "$jar"' EXIT
-          base=https://repo.maven.apache.org/maven2/io/vanslog/spring-data-meilisearch
-          status=$(curl --silent --show-error --retry 3 --max-time 30 --output "$jar" \
-            --write-out '%{http_code}' "$base/$VERSION/spring-data-meilisearch-$VERSION.jar")
-          case "$status" in
-            200)
-              if ! unzip -p "$jar" META-INF/MANIFEST.MF | tr -d '\r' |
-                grep -Fx "Release-Commit: $RELEASE_SHA" > /dev/null; then
-                echo "::error::Central already contains $VERSION, but its JAR is not marked as built from $RELEASE_SHA."
-                exit 1
-              fi
-              echo "Central already published $VERSION from $RELEASE_SHA; skipping upload."
-              ;;
-            404)
-              echo 'deploy=true' >> "$GITHUB_OUTPUT"
-              ;;
-            *)
-              echo "::error::Central returned HTTP $status while checking $VERSION. Retry this job after Central recovers."
-              exit 1
-              ;;
-          esac
+        run: bash .github/scripts/check-central-release.sh "$VERSION" "$RELEASE_SHA" >> "$GITHUB_OUTPUT"
 
       - name: Set up Central Publishing credentials
         if: steps.mode.outputs.deploy == 'true' || steps.central.outputs.deploy == 'true'

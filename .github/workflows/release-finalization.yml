@@ -82,6 +82,12 @@ jobs:
       - name: Build release artifacts without publishing
         run: ./mvnw -B -ntp package -DskipTests -P central
 
+      - name: Require unpublished version before pushing a new release
+        if: steps.plan.outputs.resume_sha == ''
+        env:
+          VERSION: ${{ steps.plan.outputs.version }}
+        run: bash .github/scripts/check-central-release.sh "$VERSION" > /dev/null
+
       - name: Push or resume release commit
         id: commit
         if: ${{ !inputs.dry_run }}
