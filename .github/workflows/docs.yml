@@ -129,7 +129,7 @@ jobs:
       SITE_DIR: site
     steps:
       - name: Configure Pages
-        uses: actions/configure-pages@v5
+        uses: actions/configure-pages@v6
 
       - name: Checkout Pages content
         uses: actions/checkout@v7
