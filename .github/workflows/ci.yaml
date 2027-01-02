@@ -22,7 +22,7 @@ jobs:
       - name: Check Java formatting
         run: ./mvnw formatter:validate -Dformatter.cache.skip=true
       - name: Set up Node.js for release script tests
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
           node-version: 24
       - name: Test release scripts with coverage
