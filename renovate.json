@@ -48,7 +48,6 @@
     {
       "description": "Validate the Maven distribution and wrapper scripts together on JDK 17.",
       "matchManagers": ["maven-wrapper"],
-      "matchPackageNames": ["maven", "maven-wrapper"],
       "groupName": "Maven wrapper toolchain"
     }
   ]
