@@ -79,7 +79,7 @@ jobs:
           if [ -n "$RELEASE_SHA" ]; then
             args+=("-Drelease.commit=$RELEASE_SHA")
           fi
-          ./mvnw "${args[@]}"
+          ./mvnw --show-version "${args[@]}"
         env:
           RELEASE_SHA: ${{ inputs.release_sha }}
           CENTRAL_USERNAME: ${{ secrets.CENTRAL_USERNAME }}

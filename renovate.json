@@ -49,6 +49,12 @@
       "description": "Validate the Maven distribution and wrapper scripts together on JDK 17.",
       "matchManagers": ["maven-wrapper"],
       "groupName": "Maven wrapper toolchain"
+    },
+    {
+      "description": "Keep the Maven distribution on 3.9.x until newer versions can publish Central snapshots.",
+      "matchManagers": ["maven-wrapper"],
+      "matchPackageNames": ["org.apache.maven:apache-maven"],
+      "allowedVersions": "/^3\\.9\\.\\d+$/"
     }
   ]
 }
