@@ -175,7 +175,7 @@ jobs:
 
       - name: Publish release notes
         if: steps.existing.outputs.published != 'true'
-        uses: release-drafter/release-drafter@v6
+        uses: release-drafter/release-drafter@v8
         with:
           publish: true
           tag: ${{ env.TAG }}
