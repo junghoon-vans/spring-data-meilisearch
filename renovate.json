@@ -2,5 +2,53 @@
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
   "extends": [
     "config:recommended"
+  ],
+  "packageRules": [
+    {
+      "description": "Validate shared GitHub Actions tooling together in CI.",
+      "matchManagers": ["github-actions"],
+      "matchPackageNames": [
+        "actions/cache",
+        "actions/checkout",
+        "actions/setup-java",
+        "actions/setup-node"
+      ],
+      "groupName": "GitHub Actions CI tooling",
+      "separateMajorMinor": false
+    },
+    {
+      "description": "Update the documentation build, artifact transfer, and Pages preview together.",
+      "matchManagers": ["github-actions"],
+      "matchFileNames": [".github/workflows/docs.yml"],
+      "matchPackageNames": [
+        "actions/configure-pages",
+        "actions/deploy-pages",
+        "actions/download-artifact",
+        "actions/github-script",
+        "actions/upload-artifact",
+        "actions/upload-pages-artifact"
+      ],
+      "groupName": "Documentation and Pages actions",
+      "separateMajorMinor": false
+    },
+    {
+      "description": "Update the Antora site generator and its extensions with one npm lockfile change.",
+      "matchManagers": ["npm"],
+      "matchFileNames": ["package.json"],
+      "matchPackageNames": [
+        "antora",
+        "@antora/atlas-extension",
+        "@antora/collector-extension",
+        "@asciidoctor/tabs",
+        "@springio/antora-extensions",
+        "@springio/asciidoctor-extensions"
+      ],
+      "groupName": "Antora documentation dependencies"
+    },
+    {
+      "description": "Validate the Maven distribution and wrapper scripts together on JDK 17.",
+      "matchManagers": ["maven-wrapper"],
+      "groupName": "Maven wrapper toolchain"
+    }
   ]
 }
